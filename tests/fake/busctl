@@ -1,0 +1,12 @@
+#!/bin/bash
+g(){ cat "/t/$1" 2>/dev/null; }
+case "$*" in
+*VoiceCallManager*) cat /t/voice 2>/dev/null;;
+*SimManager*) [ -n "$(g sim)" ] && echo "a{sv} 2 \"MobileCountryCode\" s \"$(g sim | cut -c1-3)\" \"MobileNetworkCode\" s \"$(g sim | cut -c4-)\"";;
+*NetworkRegistration*) [ -n "$(g mcc)" ] && echo "a{sv} 1 \"MobileCountryCode\" s \"$(g mcc)\"";;
+*IpMultimedia*) echo "a{sv} 1 \"Registered\" b $(g ims)";;
+*org.ofono.Modem*) echo "a{sv} 1 \"Online\" b $(g online)";;
+*net.connman.Manager\ GetProperties*) echo "a{sv} 1 \"State\" s \"$(cat /t/net 2>/dev/null || echo online)\"";;
+*GetServices*) echo 'a(oa{sv}) 2 "/net/connman/service/wifi_x_managed_psk" 0 "/net/connman/service/cellular_x" 0';;
+*wifi_x*) echo "a{sv} 2 \"State\" s \"$(g wifi)\" \"Nameservers\" as 2 \"192.0.2.53\" \"2001:db8::53\"";;
+esac

@@ -1,0 +1,20 @@
+--- a/usr/share/lipstick-jolla-home-qt5/statusarea/StatusArea.qml
++++ b/usr/share/lipstick-jolla-home-qt5/statusarea/StatusArea.qml
+@@ -179,6 +179,17 @@
+                 anchors.verticalCenter: parent.verticalCenter
+                 visible: opacity > 0.0
+             }
++            Icon {
++                // bigbob.fun-wifi-calling: shown while the modem has its calls on Wi-Fi
++                anchors.verticalCenter: parent.verticalCenter
++                visible: wifiCallingActive.value === true && status == Image.Ready
++                source: "/usr/share/sailfish-wifi-calling/icon-status-wifi-calling.png"
++                ConfigurationValue {
++                    id: wifiCallingActive
++                    key: "/apps/sailfish-wifi-calling/active"
++                    defaultValue: false
++                }
++            }
+             ConnectionStatusIndicator {
+                 anchors.verticalCenter: parent.verticalCenter
+                 updatesEnabled: statusArea.recentlyOnDisplay

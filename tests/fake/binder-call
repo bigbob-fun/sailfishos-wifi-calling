@@ -1,0 +1,4 @@
+#!/bin/bash
+for a in "$@"; do [[ "$a" =~ ^[0-9]+\ [0-9] ]] && { echo "BAD ARGUMENT: $a" >> /t/calls; echo "Invalid argument"; exit 1; }; done
+[ -e /t/refuse ] && { echo "No such service"; exit 1; }
+shift 5; shift; code="$1"; shift 2; echo "${code} $*" >> /t/calls; echo "NO REPLY"; exit 2

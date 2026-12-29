@@ -1,0 +1,4 @@
+RPMS/
+rpmbuild/
+release/
+*.log

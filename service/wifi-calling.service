@@ -1,0 +1,15 @@
+[Unit]
+Description=Wi-Fi calling: tells the modem about the Wi-Fi network
+After=ofono.service connman.service droid-hal-init.service
+Wants=ofono.service
+
+[Service]
+ExecStart=/usr/libexec/wifi-calling/daemon
+ExecStopPost=/usr/libexec/wifi-calling/daemon cleanup
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+TimeoutStopSec=40
+
+[Install]
+WantedBy=multi-user.target

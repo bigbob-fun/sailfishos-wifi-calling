@@ -1,0 +1,5 @@
+#!/bin/bash
+# keeps lines newer than -T; format of /t/radiolog: epoch text
+s=0; while [ $# -gt 0 ]; do [ "$1" = -T ] && s="${2%.*}"; shift; done
+echo "$s" >> /t/logreads
+awk -v s="$s" "\$1>=s" /t/radiolog 2>/dev/null

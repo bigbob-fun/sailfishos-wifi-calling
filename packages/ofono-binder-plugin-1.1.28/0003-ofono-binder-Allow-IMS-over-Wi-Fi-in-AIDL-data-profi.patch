@@ -1,0 +1,78 @@
+From f8fc6a263691d62dffd79db705f80e4b6ceda0a2 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?St=C3=A9phane=20COLIN?= <bigbob.fun@gmail.com>
+Date: Tue, 29 Dec 2026 22:51:47 +0100
+Subject: [PATCH 3/4] [ofono-binder] Allow IMS over Wi-Fi in AIDL data profiles
+
+The bearer bitmap was always zero (unspecified). MediaTek's RIL expands
+zero to every bearer except IWLAN, so the modem skips Wi-Fi when it opens
+the IMS connection, even if Wi-Fi comes first in its own priority list.
+
+List the bearers explicitly, IWLAN included, for the IMS profile only.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/binder_network.c |  3 ++-
+ src/binder_util.c    | 16 ++++++++++++++++
+ src/binder_util.h    |  5 +++++
+ 3 files changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/src/binder_network.c b/src/binder_network.c
+index 7596819..b92b21d 100644
+--- a/src/binder_network.c
++++ b/src/binder_network.c
+@@ -1361,7 +1361,8 @@ binder_network_fill_radio_data_profile_aidl(
+     gbinder_writer_append_bool(writer, TRUE);  /* enabled */
+     gbinder_writer_append_int32(writer,
+         binder_radio_apn_types_for_profile(src->id, dpc));
+-    gbinder_writer_append_int32(writer, 0);    /* bearerBitmap */
++    gbinder_writer_append_int32(writer,
++        binder_radio_bearers_for_profile(src->id)); /* bearerBitmap */
+     gbinder_writer_append_int32(writer, 0);    /* mtuV4 */
+     gbinder_writer_append_int32(writer, 0);    /* mtuV6 */
+     gbinder_writer_append_bool(writer, TRUE);  /* preferred */
+diff --git a/src/binder_util.c b/src/binder_util.c
+index b403c17..0dfb00a 100644
+--- a/src/binder_util.c
++++ b/src/binder_util.c
+@@ -134,6 +134,22 @@ binder_radio_apn_types_for_profile(
+     return apn_types;
+ }
+ 
++RADIO_ACCESS_FAMILY
++binder_radio_bearers_for_profile(
++    guint profile_id)
++{
++    /*
++     * Zero means that the bearers are unspecified. Some (MediaTek) RILs
++     * expand that to everything except IWLAN, and then the modem never
++     * opens the IMS connection over Wi-Fi. Name the bearers for IMS and
++     * leave the other profiles unspecified, as they have always been.
++     */
++    return (profile_id == RADIO_DATA_PROFILE_IMS) ?
++        (RADIO_ACCESS_FAMILY_GSM | RADIO_ACCESS_FAMILY_UMTS |
++         RADIO_ACCESS_FAMILY_LTE | RADIO_ACCESS_FAMILY_NR |
++         RAF_IWLAN) : RAF_NONE;
++}
++
+ RADIO_PDP_PROTOCOL_TYPE
+ binder_proto_from_ofono_proto(
+     enum ofono_gprs_proto proto)
+diff --git a/src/binder_util.h b/src/binder_util.h
+index 8b6e472..ab4a05a 100644
+--- a/src/binder_util.h
++++ b/src/binder_util.h
+@@ -70,6 +70,11 @@ binder_radio_apn_types_for_profile(
+     const BinderDataProfileConfig* config)
+     BINDER_INTERNAL;
+ 
++RADIO_ACCESS_FAMILY
++binder_radio_bearers_for_profile(
++    guint profile_id)
++    BINDER_INTERNAL;
++
+ RADIO_PDP_PROTOCOL_TYPE
+ binder_proto_from_ofono_proto(
+     enum ofono_gprs_proto proto)
+-- 
+2.50.1
+

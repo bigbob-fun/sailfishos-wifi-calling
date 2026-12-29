@@ -1,0 +1,183 @@
+#!/bin/bash
+# wifi-calling daemon: keeps the MediaTek modem informed of the Wi-Fi network, so that it opens its own tunnel to the operator.
+#   daemon            runs until stopped, then puts the modem back to "4G only"
+#   daemon cleanup    same end, after a crash (does nothing if there is nothing to undo)
+# Never logs a network name, an address or a phone number.
+set -u; export LC_ALL=C
+tick="${WFC_TICK:-15}"; call_tick="${WFC_CALL_TICK:-2}"; settle="${WFC_SETTLE:-1}"; ims_wait="${WFC_IMS_WAIT:-20}"
+sim_operators=""; home_mcc=""; country=""; modem="/ril_0"; slot="slot1"; relay="yes"
+[ -r /etc/wifi-calling.conf ] && . /etc/wifi-calling.conf
+svc="vendor.mediatek.hardware.mtkradioex.ims.IMtkRadioExIms/${slot}"; run_dir=/run/wifi-calling
+ims_with_wifi="1 0 1 0 1 1"; ims_plain="1 0 0 0 1 1"   # volte vilte vowifi viwifi sms eims; the second one is oFono's own setting
+serial=860000; failed=0; state=off; sent=""; last_rssi=""; last_mcc=""; reason=""; ap=""; rssi=""; again=0; idle=0; incall=0; count=0; path=mobile; shown=""; since=""; user=""
+mkdir -p /run/wifi-calling; chmod 755 /run/wifi-calling
+say(){ echo "$*"; }
+status(){ [ "${reason}" = "$1" ] || { reason="$1"; say "$1"; printf '%s %s\n' "$(date +'%Y-%m-%d %H:%M:%S')" "$1" > "${run_dir}/status"; }; }
+
+# ---- D-Bus
+of(){ timeout 10 busctl --system call org.ofono "${modem}" "org.ofono.$1" GetProperties 2>/dev/null; }
+prop(){ grep -oE "\"$1\" [sb] \"?[A-Za-z0-9]+" | awk '{gsub(/"/,"",$3); print $3; exit}'; }
+wifi_service(){  # properties of the connected Wi-Fi service; "ready" is enough once announced (no withdrawal for a failed online check)
+  local p props want='online'; [ "${state}" = on ] && want='online|ready'
+  for p in $(timeout 10 busctl --system call net.connman / net.connman.Manager GetServices 2>/dev/null | grep -oE '"/net/connman/service/wifi[^"]*"' | tr -d '"' | sort -u); do
+    props="$(timeout 10 busctl --system call net.connman "${p}" net.connman.Service GetProperties 2>/dev/null)"
+    grep -qE "\"State\" s \"(${want})\"" <<<"${props}" && { printf '%s' "${props}"; return 0; }
+  done; return 1
+}
+
+# ---- messages to the radio service: values and order of MediaTek's own Android service; last argument 1 = client "Mwi"
+call(){  # call NAME CODE args... : one-way binder transaction
+  local name="$1" code="$2" err; shift 2; serial=$((serial+1)); [ "${serial}" -lt 899999 ] || serial=860001
+  err="$(timeout 8 binder-call -d /dev/binder -a -o -- "${svc}" "${code}" "${serial}" "$@" 2>&1 | grep -vc '^NO REPLY$')"
+  [ "${err}" = 0 ] || { failed=1; say "message ${name} refused"; }
+}
+wifi_enabled(){ call setWifiEnabled 53 '"wlan0"u' "$1" "$2" 1; }
+wifi_assoc(){ call setWifiAssociated 52 '[' '"wlan0"u' "\"$1\"u" "\"$2\"u" "\"$3\"u" "\"${mtu}\"u" "\"${mac}\"u" "\"$1\"u" '"802.11n"u' ']' 1; }   # the 7th field must be exactly 1 (with 2 the modem never uses the network: error 2015)
+wifi_ip(){ call setWifiIpAddress 54 '[' '"wlan0"u' "\"$1\"u" "\"$2\"u" "\"$3\"u" "\"$4\"u" "\"$5\"u" "\"$6\"u" "\"$7\"u" "\"$8\"u" ']' 1; }
+ims_cfg(){ local a; read -r -a a <<<"$1"; call setImscfg 41 "${a[@]}" 1; }
+prefer(){ call setWfcProfile 43 "$1" 1; }   # 1 = Wi-Fi preferred, 2 = 4G preferred
+send_country(){ call setLocationInfo 49 '[' '"0"u' '"1"u' '"0.0"u' '"0.0"u' '"0.0"u' '""u' '""u' '"Unknown"u' '""u' "\"${country}\"u" "\"${mac}\"u" '"90"u' '"0.0"u' '"0.0"u' '"0.0"u' '"0.0"u' ']' 1; }
+extras(){  # airplane state 0, location setting, screen
+  if [ "$1" = on ]; then call setWfcConfig 51 4 '"wlan0"u' '"0"u' 1; call setWfcConfig 51 1 '"locenable"u' '"1"u' 1; call notifyEPDGScreenState 47 2 1; call notifyEPDGScreenState 47 0 1
+  else call setWfcConfig 51 1 '"locenable"u' '"0"u' 1; call notifyEPDGScreenState 47 1 1; fi
+}
+
+# ---- Wi-Fi facts
+read_link(){  # access point, name, level
+  local link; link="$(iw dev wlan0 link 2>/dev/null)"; ap="$(awk '/^Connected to/{print toupper($3)}' <<<"${link}")"; rssi="$(awk '/signal:/{print $2; exit}' <<<"${link}")"
+  ssid_hex="$(printf '%b' "$(sed -nE 's/^\s*SSID: (.*)$/\1/p' <<<"${link}" | head -1)" | od -An -v -tx1 | tr -d ' \n')"
+  mac="$(tr a-f A-F < /sys/class/net/wlan0/address)"; mtu="$(cat /sys/class/net/wlan0/mtu)"
+}
+facts(){
+  local props; ip4=""; len4=0; ip6=""; len6=0; dns=""; dnscount=0; read_link; [ -n "${ap}" ] && [ -n "${ssid_hex}" ] || return 1
+  props="$(wifi_service)" || return 1
+  read -r ip4 len4 < <(ip -4 -o addr show dev wlan0 scope global | awk '{split($4,a,"/"); print a[1],a[2]; exit}')
+  read -r ip6 len6 < <(ip -6 -o addr show dev wlan0 scope global | grep -vE 'temporary|deprecated|tentative' | awk '{split($4,a,"/"); print a[1],a[2]; exit}')
+  gw4="$(ip -4 route show default dev wlan0 | awk '{print $3; exit}')"; gw6="$(ip -6 route show default dev wlan0 | awk '{for(i=1;i<NF;i++) if($i=="via"){print $(i+1); exit}}')"
+  dns="$(grep -oE '"Nameservers" as [0-9]+( "[0-9A-Fa-f.:]+")+' <<<"${props}" | sed -E 's/^"Nameservers" as [0-9]+ //; s/" "/","/g')"
+  [ -n "${dns}" ] && dnscount="$(awk -F, '{print NF}' <<<"${dns}")"
+  ip6="${ip6:-}"; len6="${len6:-0}"; [ -n "${ip4}" ] && [ -n "${gw4}" ] && [ "${dnscount}" -gt 0 ]
+}
+key(){ echo "${ap}|${ssid_hex}|${mac}|${mtu}|${ip4}|${len4}|${gw4}|${ip6}|${len6}|${gw6}|${dns}"; }
+
+# ---- packet filters asked by the modem
+chains(){
+  local t; for t in iptables ip6tables; do
+    while "${t}" -w -D INPUT -j oem_in 2>/dev/null; do :; done
+    "${t}" -w -F oem_in 2>/dev/null; "${t}" -w -F oem_wpfa 2>/dev/null; "${t}" -w -X oem_in 2>/dev/null; "${t}" -w -X oem_wpfa 2>/dev/null
+    [ "$1" = del ] || { "${t}" -w -N oem_wpfa && "${t}" -w -N oem_in && "${t}" -w -A oem_in -j oem_wpfa && "${t}" -w -I INPUT 1 -j oem_in; } || return 1
+  done; return 0
+}
+relay_off(){  # removes only our own links
+  [ "$(readlink /system/bin/iptables)" = /run/wifi-calling/iptables ] && rm -f /system/bin/iptables
+  [ "$(readlink /system/bin/ip6tables)" = /run/wifi-calling/ip6tables ] && rm -f /system/bin/ip6tables
+  [ -e /run/wifi-calling/relay ] && { chains del; rm -f /run/wifi-calling/relay; }
+  return 0
+}
+relay_on(){
+  local t; relay_off
+  for t in iptables ip6tables; do if [ -e "/system/bin/${t}" ] || [ -L "/system/bin/${t}" ]; then say "/system/bin/${t} exists and is not ours: left alone, no relay"; return 1; fi; done
+  : > "${run_dir}/lock"; chmod 666 "${run_dir}/lock"; touch "${run_dir}/relay"
+  for t in iptables ip6tables; do
+    printf '#!/bin/sh\n# wifi-calling\nunset LD_LIBRARY_PATH LD_PRELOAD\nXTABLES_LOCKFILE=%s exec /sbin/%s "$@"\n' "${run_dir}/lock" "${t}" > "${run_dir}/${t}"; chmod 755 "${run_dir}/${t}"; ln -s "${run_dir}/${t}" "/system/bin/${t}" || return 1
+  done; chains add
+}
+
+# ---- what the modem really does, for the icon of the status bar
+show(){  # show true|false: tells the user's session, tried again later if it is not there yet (before the first unlock)
+  [ "${shown}" = "$1" ] && return 0; local uid name home
+  [ -n "${user}" ] || user="$(loginctl list-users --no-legend 2>/dev/null | awk '$1>=1000{print $1,$2; exit}')"
+  read -r uid name <<<"${user}"; [ -n "${name:-}" ] && [ -S "/run/user/${uid}/dbus/user_bus_socket" ] || { user=""; return 1; }
+  home="$(getent passwd "${name}" | cut -d: -f6)"
+  shown=""   # unknown until written: a stop in the middle must still remove the icon
+  timeout 5 runuser -u "${name}" -- env HOME="${home}" XDG_RUNTIME_DIR="/run/user/${uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/dbus/user_bus_socket" dconf write /apps/sailfish-wifi-calling/active "$1" 2>/dev/null && shown="$1"
+}
+read_path(){  # the modem reports each change in the radio log; only the lines since the last look are read
+  local now last; now="$(date +%s)"; last="$(timeout 5 /system/bin/logcat -d -b radio ${since:+-T "${since}.000"} 2>/dev/null | grep -oE '[+]EWFC:[0-9]' | tail -1)"; since=$((now-2))
+  case "${last}" in +EWFC:1) path=wifi;; +EWFC:*) path=mobile;; esac
+  if [ "${state}" = on ] && [ "${path}" = wifi ]; then show true; else show false; fi
+}
+forget_path(){ path=mobile; since="$(date +%s)"; }   # radio off or restarted: older lines say nothing any more
+
+# ---- actions
+level(){  # real level in dBm: the modem itself leaves a weak Wi-Fi
+  [[ "${rssi}" =~ ^-[0-9]+$ ]] || return 0; local d=99; [ -n "${last_rssi}" ] && d=$((rssi-last_rssi)); [ "${d#-}" -ge 3 ] || return 0
+  last_rssi="${rssi}"; call setWifiSignalLevel 56 "${rssi}" 60 1
+}
+address(){ wifi_assoc 1 "${ssid_hex}" "${ap}"; wifi_ip "${ip4}" "${ip6}" "${len4}" "${len6}" "${gw4}" "${gw6}" "${dnscount}" "${dns}"; }
+announce(){  # full announcement
+  failed=0; touch "${run_dir}/announced"; extras on; wifi_enabled 1 6; address; ims_cfg "${ims_with_wifi}"; last_rssi=""; level; sleep "${settle}"; send_country; prefer 1
+  [ "${failed}" = 0 ] || { status "the radio service refused a message, new try later"; return 1; }
+  state=on; sent="$(key)"; status "Wi-Fi announced to the modem"
+}
+moved(){  # new address, new access point, or Wi-Fi back
+  failed=0; address; last_rssi=""; level; send_country
+  [ "${failed}" = 0 ] && { sent="$(key)"; state=on; say "Wi-Fi details sent again"; status "Wi-Fi announced to the modem"; }
+}
+lost(){  # as Android: only the network is withdrawn, so that the modem can move a call to 4G
+  [ "${state}" = on ] || return 0; failed=0; wifi_assoc 0 "" ""; wifi_ip "" "" 0 0 "" "" 0 '""'; [ "${failed}" = 0 ] && { state=lost; sent=""; }
+}
+undo(){  # everything back to oFono's own setting
+  if [ -e /run/wifi-calling/announced ]; then
+    read_link; failed=0; prefer 2; extras off; wifi_assoc 0 "" ""; wifi_ip "" "" 0 0 "" "" 0 '""'; wifi_enabled 0 4; ims_cfg "${ims_plain}"
+    [ "${failed}" = 0 ] && rm -f /run/wifi-calling/announced
+  fi
+  relay_off; state=off; sent=""; show false || :
+}
+allowed(){  # right SIM, right country; without settings, nothing is ever sent
+  [ -n "${sim_operators}" ] && [ -n "${home_mcc}" ] && [ -n "${country}" ] || { why="no settings yet: run wifi-calling setup"; return 1; }
+  local sim mcc id; sim="$(of SimManager)"; id="$(prop MobileCountryCode <<<"${sim}")$(prop MobileNetworkCode <<<"${sim}")"
+  [ -n "${id}" ] || { why="waiting for the SIM"; return 1; }
+  case " ${sim_operators} " in *" ${id} "*) ;; *) why="this SIM operator is not in the settings"; return 1;; esac
+  mcc="$(of NetworkRegistration | prop MobileCountryCode)"; [ -n "${mcc}" ] && last_mcc="${mcc}"
+  [ -n "${last_mcc}" ] && [[ " ${home_mcc} " = *" ${last_mcc} "* ]] || { why="country unknown, or not the one of the settings"; return 1; }
+}
+sync(){  # compares what the modem was told with the present facts
+  local i; why=""
+  if [ "$(of Modem | prop Online)" != true ]; then state=off; sent=""; again=1; forget_path; status "mobile radio off"; return; fi   # everything is sent again when it is back
+  if ! allowed; then [ "${state}" = off ] || undo; status "off: ${why}"; return; fi
+  [ "${again}" = 0 ] || { state=off; sent=""; }
+  if ! facts; then lost; status "no usable Wi-Fi"; return; fi
+  if [ "${state}" = off ]; then
+    for ((i=0;i<ims_wait;i++)); do [ "$(of IpMultimediaSystem | prop Registered)" = true ] && break; sleep 1; done   # oFono sends its own setting while it registers: ours goes after
+    [ "${relay}" = yes ] && { [ -e "${run_dir}/relay" ] || relay_on || say "packet filter relay not available"; }
+    announce && again=0
+  elif [ "$(key)" != "${sent}" ]; then moved; fi
+}
+calling(){ timeout 10 busctl --system call org.ofono "${modem}" org.ofono.VoiceCallManager GetCalls 2>/dev/null | grep -q '"State"'; }
+radio(){ pgrep -f '^/vendor/bin/hw/mtkfusionrild' | head -1; }
+events(){
+  ip monitor address dev wlan0 2>/dev/null &
+  dbus-monitor --system "type='signal',sender='net.connman',interface='net.connman.Service',member='PropertyChanged',arg0='State'" "type='signal',sender='net.connman',interface='net.connman.Service',member='PropertyChanged',arg0='Nameservers'" \
+    "type='signal',sender='org.ofono',member='PropertyChanged',arg0='Online'" "type='signal',sender='org.ofono',member='PropertyChanged',arg0='MobileCountryCode'" "type='signal',sender='org.ofono',member='PropertyChanged',arg0='MobileNetworkCode'" \
+    "type='signal',sender='org.ofono',interface='org.ofono.VoiceCallManager',member='CallAdded'" "type='signal',sender='org.ofono',interface='org.ofono.VoiceCallManager',member='CallRemoved'" \
+    "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.ofono'" 2>/dev/null
+  echo "END"
+}
+
+case "${1:-}" in cleanup) undo; exit 0;; "") ;; *) sed -n '2,5p' "$0"; exit 2;; esac
+# IFS: the signal comes during "IFS= read", and that empty IFS would still apply here (values sent as one block)
+stop(){ local IFS=$' \t\n'; trap - TERM INT; undo; status "stopped"; exit 0; }
+trap stop TERM INT
+undo   # leftovers of a crash, if any
+exec 3< <(events)
+radio_pid="$(radio)"; sync; read_path
+while :; do
+  wait_s="${tick}"; [ "${incall}" = 1 ] && wait_s="${call_tick}"   # someone walking away while talking: the modem must know the level at once
+  line=""; IFS= read -r -t "${wait_s}" line <&3; rc=$?
+  if [ "${rc}" = 0 ]; then
+    todo=0
+    while :; do   # one check for a burst of events
+      case "${line}" in END) say "event source lost"; undo; exit 1;; *member=CallAdded*) incall=1; count=0;; *member=CallRemoved*) calling || incall=0;; *'"Online"'*|*'"org.ofono"'*) again=1; todo=1;; *inet*|*'"State"'*|*'"Nameservers"'*|*'"Mobile'*) todo=1;; esac
+      IFS= read -r -t "${settle}" line <&3 || break
+    done
+    [ "${todo}" = 0 ] || { sync; read_path; }
+  elif [ "${rc}" -gt 128 ]; then
+    if [ "${incall}" = 1 ]; then count=$((count+1)); [ "${count}" -ge 30 ] && { count=0; calling || incall=0; }; fi   # in case the end of the call was missed
+    if [ -z "${radio_pid}" ] || [ ! -d "/proc/${radio_pid}" ]; then new="$(radio)"; [ -n "${new}" ] && { radio_pid="${new}"; again=1; forget_path; say "new radio service"; }; fi
+    idle=$((idle+1)); [ "${state}" = on ] && idle=0
+    if { [ "${again}" = 1 ] && [ "${reason}" != "mobile radio off" ]; } || [ "${failed}" = 1 ] || [ "${idle}" -ge 20 ]; then idle=0; sync   # events do the work; every 5 min is only a safety net
+    elif [ "${state}" = on ]; then old="${ap}"; read_link; if [ "${ap}" != "${old}" ]; then sync; else level; fi; fi
+    { [ "${state}" = on ] || [ "${shown}" != false ]; } && read_path
+  else say "event source lost"; undo; exit 1; fi
+done

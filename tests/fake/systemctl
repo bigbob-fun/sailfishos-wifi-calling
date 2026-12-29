@@ -1,0 +1,3 @@
+#!/bin/bash
+echo "systemctl $*" >> /t/sys
+case "$*" in *is-active*) cat /t/active 2>/dev/null | grep -q yes;; esac

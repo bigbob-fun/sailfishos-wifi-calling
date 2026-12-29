@@ -1,0 +1,3 @@
+#!/bin/bash
+[ "$(cat /t/wifi)" = idle ] && { echo "Not connected."; exit; }
+printf 'Connected to %s (on wlan0)\n\tSSID: Te st\\xc3\\xa9\n\tsignal: %s dBm\n' "$(cat /t/ap)" "$(cat /t/rssi)"

@@ -1,0 +1,7 @@
+#!/bin/bash
+case "$*" in *monitor*) exec tail -n0 -F /t/ipevents 2>/dev/null;; esac
+[ "$(cat /t/wifi)" = idle ] && exit
+case "$*" in
+"-4 -o addr"*) echo "9: wlan0 inet $(cat /t/ip)/24 scope global wlan0";;
+"-6 -o addr"*) echo "9: wlan0 inet6 2001:db8::9/64 scope global temporary dynamic"; echo "9: wlan0 inet6 2001:db8::7/64 scope global dynamic";;
+"-4 route"*) echo "default via 192.0.2.1 dev wlan0";; "-6 route"*) echo "default via fe80::1 dev wlan0";; esac

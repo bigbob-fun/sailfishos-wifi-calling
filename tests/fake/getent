@@ -1,0 +1,2 @@
+#!/bin/bash
+if [ "$1" = ahosts ]; then echo "$2" >> /t/dns; cat /t/dnsanswer 2>/dev/null; else echo "user:x:100000:100000::/home/user:/bin/sh"; fi

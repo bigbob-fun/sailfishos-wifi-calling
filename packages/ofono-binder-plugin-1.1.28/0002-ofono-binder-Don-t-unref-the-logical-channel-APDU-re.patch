@@ -1,0 +1,38 @@
+From afd4c58759b1ecb2bbcbb8e772353e1712a3fd48 Mon Sep 17 00:00:00 2001
+From: Herman van Hazendonk <github.com@herrie.org>
+Date: Tue, 10 Nov 2026 15:34:46 +0100
+Subject: [PATCH 2/4] [ofono-binder] Don't unref the logical channel APDU
+ request twice
+
+binder_sim_session_cbd_start() unreffed the request it was given, and
+so did its only caller, binder_sim_logical_access_transmit(), right
+after it. radio_request_new2() returns one reference and
+radio_request_submit() takes one more for the client's active table,
+so the second unref dropped the client's own reference: the request was
+freed while still queued, and its response or timeout touched freed
+memory. On devices this showed up as every logical_access call failing.
+
+The sibling binder_sim_cbd_io_start() leaves the reference to its
+caller; do the same here.
+
+Signed-off-by: Herman van Hazendonk <github.com@herrie.org>
+(cherry picked from commit bffd545227149c99a0d889c55e9d5ccb9eb05f37)
+---
+ src/binder_sim.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/src/binder_sim.c b/src/binder_sim.c
+index 5773dda..55ff9f0 100644
+--- a/src/binder_sim.c
++++ b/src/binder_sim.c
+@@ -283,7 +283,6 @@ binder_sim_session_cbd_start(
+         cbd->req_id = 0;
+     }
+     binder_sim_card_sim_io_finished(cbd->card, finished_req);
+-    radio_request_unref(req);
+     return ok;
+ }
+ 
+-- 
+2.50.1
+

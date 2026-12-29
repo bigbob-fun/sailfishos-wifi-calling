@@ -1,0 +1,3 @@
+#!/bin/bash
+[ -e /t/nosession ] && exit 1
+echo "${@: -1}" >> /t/icon

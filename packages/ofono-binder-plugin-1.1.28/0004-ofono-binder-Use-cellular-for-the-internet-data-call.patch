@@ -1,0 +1,49 @@
+From 590a084498fb60875aa528fa90a0ce8c86bf2777 Mon Sep 17 00:00:00 2001
+From: Max <rtolbert889@gmail.com>
+Date: Tue, 29 Dec 2026 22:53:25 +0100
+Subject: [PATCH 4/4] [ofono-binder] Use cellular for the internet data call
+ when on IWLAN
+
+Backport to 1.1.28 of upstream commit 9bb2dc9 (pull request 87).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/binder_data.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/src/binder_data.c b/src/binder_data.c
+index c780c71..bc424e5 100644
+--- a/src/binder_data.c
++++ b/src/binder_data.c
+@@ -1521,12 +1521,27 @@ binder_data_call_setup_submit(
+     RadioRequest* req;
+     GBinderWriter writer;
+     const char* nothing = NULL;
+-    const RADIO_TECH tech = (setup->profile_id == RADIO_DATA_PROFILE_IMS) ?
++    RADIO_TECH tech = (setup->profile_id == RADIO_DATA_PROFILE_IMS) ?
+         RADIO_TECH_LTE : network->data.radio_tech;
+     const RADIO_APN_AUTH_TYPE auth =(setup->username && setup->username[0]) ?
+         binder_radio_auth_from_ofono_method(setup->auth_method) :
+         RADIO_APN_AUTH_NONE;
+ 
++    /*
++     * In legacy IWLAN mode the modem can report IWLAN as the data
++     * technology while IMS is on Wi-Fi. Like Android, don't set up the
++     * internet data call on IWLAN: use the cellular network, if known.
++     */
++    if (tech == RADIO_TECH_IWLAN &&
++        (binder_radio_apn_types_for_profile(setup->profile_id,
++            &data->profile_config) & RADIO_APN_TYPE_DEFAULT)) {
++        const RADIO_TECH cell = network->voice.radio_tech;
++
++        if (cell != RADIO_TECH_IWLAN && cell != RADIO_TECH_UNKNOWN) {
++            tech = cell;
++        }
++    }
++
+     if (data->interface_aidl == RADIO_AIDL_INTERFACE_NONE) {
+         if (iface >= RADIO_INTERFACE_1_5) {
+             RadioDataProfile_1_5* dp;
+-- 
+2.50.1
+

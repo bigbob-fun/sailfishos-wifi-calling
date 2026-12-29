@@ -1,0 +1,2 @@
+#!/bin/bash
+exec tail -n0 -F /t/events 2>/dev/null

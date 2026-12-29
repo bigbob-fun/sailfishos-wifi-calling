@@ -1,0 +1,4 @@
+<serviceproviders><country code="fr"><provider><gsm><network-id mcc="208" mnc="15"/><network-id mcc="208" mnc="01"/></gsm></provider></country>
+<country code="gg"><provider><gsm><network-id mcc="234" mnc="55"/></gsm></provider></country>
+<country code="gb"><provider><gsm><network-id mcc="234" mnc="10"/><network-id mcc="234" mnc="20"/><network-id mcc="235" mnc="30"/></gsm></provider></country>
+<country code="us"><provider><gsm><network-id mcc="310" mnc="260"/><network-id mcc="311" mnc="480"/></gsm></provider></country></serviceproviders>
