@@ -2,6 +2,8 @@
 
 Calls of the normal Phone app go through Wi-Fi when you are connected, and move to 4G when you leave.
 
+![Status bar: Bluetooth, Wi-Fi calling icon, Wi-Fi, 4G](screenshots/status-bar-icon.png)
+
 **Tested only with the French operator Free, on one phone:** Jolla Phone 2026, Sailfish OS 5.2.0.23. It is a beta: please read the limits first.
 
 ## Limits
