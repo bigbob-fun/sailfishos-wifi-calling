@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 # wifi-calling: settings, state and switch of the Wi-Fi calling service
 #   status         what the service does and, as root, what the modem says
 #   setup [1|2]    write the settings for the SIM of this slot, 1 by default (root)
@@ -12,7 +12,7 @@ right_phone(){ grep -q '^ID=jp2601$' "${hw}" || { echo "this is not a Jolla Phon
 in_call(){ local m; for m in "${modem}" "$@"; do busctl --system call org.ofono "${m}" org.ofono.VoiceCallManager GetCalls 2>/dev/null | grep -q '"State"' && return 0; done; return 1; }
 prop(){ grep -oE "\"$1\" s \"[^\"]+" | sed 's/.*"//' | head -1; }
 gateway(){  # gateway MCC MNC: does the operator publish a Wi-Fi calling gateway under the standard name? Only a hint, never blocks
-  local name found; name="epdg.epc.mnc$(printf '%03d' "$((10#$2))").mcc$1.pub.3gppnetwork.org"
+  local name found mnc; mnc="$(printf '%s' "$2" | sed 's/^0*//')"; [ -n "${mnc}" ] || mnc=0; name="epdg.epc.mnc$(printf '%03d' "${mnc}").mcc$1.pub.3gppnetwork.org"
   if ! busctl --system call net.connman / net.connman.Manager GetProperties 2>/dev/null | grep -q '"State" s "online"'; then echo "operator gateway: not checked, no internet connection"; return; fi
   # this public zone answers 127.0.0.1 for operators it does not know
   local to=""; command -v timeout >/dev/null 2>&1 && to="timeout 8"  # timeout is optional: it is missing on some phones
@@ -22,16 +22,17 @@ gateway(){  # gateway MCC MNC: does the operator publish a Wi-Fi calling gateway
   else echo "operator gateway: nothing published under the standard name (${name}). It may not work, but some operators use another name or answer only in their country: you can still try"; fi
 }
 setup(){
-  local n="${1:-1}" m sim mcc mnc code codes tmp
+  local n="${1:-1}" m sim mcc mnc code codes tmp ok
   case "${n}" in 1|2) ;; *) echo "slot: 1 or 2"; exit 2;; esac
   m="/ril_$((n-1))"; sim="$(busctl --system call org.ofono "${m}" org.ofono.SimManager GetProperties 2>/dev/null)"
-  mcc="$(prop MobileCountryCode <<<"${sim}")"; mnc="$(prop MobileNetworkCode <<<"${sim}")"
-  [[ "${mcc}" =~ ^[0-9]{3}$ && "${mnc}" =~ ^[0-9]{2,3}$ ]] || { echo "SIM ${n} cannot be read: is it there, and its PIN entered?"; exit 1; }
+  mcc="$(printf '%s' "${sim}" | prop MobileCountryCode)"; mnc="$(printf '%s' "${sim}" | prop MobileNetworkCode)"
+  ok=1; case "${mcc}" in [0-9][0-9][0-9]) ;; *) ok=0;; esac; case "${mnc}" in [0-9][0-9]|[0-9][0-9][0-9]) ;; *) ok=0;; esac
+  [ "${ok}" = 1 ] || { echo "SIM ${n} cannot be read: is it there, and its PIN entered?"; exit 1; }
   # country of the SIM (the one with the most operators under this code), then all the codes of this country
   codes="$(awk -v mcc="${mcc}" 'BEGIN{RS="<"} /^country /{match($0,/code="[a-z]+/); c=substr($0,RSTART+6,2)} /^network-id /{if(match($0,/mcc="[0-9]+/)){m=substr($0,RSTART+5,3); k[c" "m]++; if(m==mcc && k[c" "m]>best){best=k[c" "m]; country=c}}}
     END{if(country=="") exit; printf "%s", toupper(country); for(x in k){split(x,a," "); if(a[1]==country) printf " %s", a[2]}}' "${table}")"
   [ -n "${codes}" ] || { echo "country of the SIM not found (code ${mcc})"; exit 1; }
-  code="${codes%% *}"; codes="$(tr ' ' '\n' <<<"${codes#* }" | sort | tr '\n' ' ')"; codes="${codes% }"
+  code="${codes%% *}"; codes="$(printf '%s' "${codes#* }" | tr ' ' '\n' | sort | tr '\n' ' ')"; codes="${codes% }"
   in_call /ril_0 /ril_1 && { echo "a call is in progress: nothing changed"; exit 1; }
   tmp="$(mktemp "${conf}.XXXXXX")" || exit 1
   cat > "${tmp}" <<EOF

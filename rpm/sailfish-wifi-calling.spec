@@ -1,6 +1,6 @@
 Name:       sailfish-wifi-calling
 Summary:    Wi-Fi calling on the Jolla Phone 2026 (MediaTek MT6858)
-Version:    0.2.1
+Version:    0.2.2
 Release:    1
 License:    BSD-3-Clause
 BuildArch:  noarch
@@ -10,7 +10,6 @@ Source2:    wifi-calling.service
 Source3:    icon-status-wifi-calling.png
 Source4:    patch.json
 Source5:    unified_diff.patch
-Requires:   bash
 Requires:   libgbinder-tools
 Requires:   iw
 Requires:   glibc-common
@@ -53,3 +52,12 @@ systemctl daemon-reload || :
 /usr/bin/wifi-calling
 /usr/lib/systemd/system/wifi-calling.service
 %ghost %config(noreplace) /etc/wifi-calling.conf
+
+%changelog
+* Wed Dec 30 2026 BigBob <bigbob.fun@gmail.com> - 0.2.2-1
+- Runs on the stock BusyBox shell: bash is no longer needed (shebang /bin/sh, no bashisms).
+- Drop the dependency on bash.
+- Stop the Wi-Fi and D-Bus monitors cleanly on exit, so no helper process is left behind across restarts.
+
+* Mon Dec 29 2026 BigBob <bigbob.fun@gmail.com> - 0.2.1-1
+- "wifi-calling setup" now works with or without the timeout command (missing on the base system).
