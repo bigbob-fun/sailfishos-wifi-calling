@@ -120,7 +120,7 @@ cd /root/stock-wifi-calling && rpm -Uvh --oldpackage *.rpm
 
 ## Tell me if it works
 
-In [the forum](https://forum.sailfishos.org/t/12440), please give: country, operator, what `wifi-calling setup` and `wifi-calling status` say, and whether the sound is good both ways. Do not post the radio log of the phone: it can contain private data.
+In [the forum topic](https://forum.sailfishos.org/t/38625), please give: country, operator, what `wifi-calling setup` and `wifi-calling status` say, and whether the sound is good both ways. Do not post the radio log of the phone: it can contain private data.
 
 ## How it works
 
