@@ -15,6 +15,7 @@ Calls of the normal Phone app go through Wi-Fi when you are connected, and move 
 - **Only in the country of your SIM.** Abroad, the service switches itself off.
 - **The second SIM slot is not tested.** One SIM at a time.
 - **Battery use is not measured yet.**
+- **Risk at startup.** Jolla warns that if oFono cannot start, the phone can get stuck on boot, and their support can then only recommend a factory reset. Back up your data first, and keep the stock package.
 - **Jolla Phone 2026 only.** The commands refuse to run on another phone.
 
 ## What was tested
