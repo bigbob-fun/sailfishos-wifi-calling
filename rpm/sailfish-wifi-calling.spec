@@ -1,6 +1,6 @@
 Name:       sailfish-wifi-calling
 Summary:    Wi-Fi calling on the Jolla Phone 2026 (MediaTek MT6858)
-Version:    0.2.0
+Version:    0.2.1
 Release:    1
 License:    BSD-3-Clause
 BuildArch:  noarch

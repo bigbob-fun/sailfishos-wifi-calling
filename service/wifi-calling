@@ -15,7 +15,9 @@ gateway(){  # gateway MCC MNC: does the operator publish a Wi-Fi calling gateway
   local name found; name="epdg.epc.mnc$(printf '%03d' "$((10#$2))").mcc$1.pub.3gppnetwork.org"
   if ! busctl --system call net.connman / net.connman.Manager GetProperties 2>/dev/null | grep -q '"State" s "online"'; then echo "operator gateway: not checked, no internet connection"; return; fi
   # this public zone answers 127.0.0.1 for operators it does not know
-  found="$(timeout 8 getent ahosts "${name}." | awk '$1 !~ /^(127\.|0\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|::1?$|::ffff:|f[cd]|fe80)/{n++} END{print n+0}')"
+  local to=""; command -v timeout >/dev/null 2>&1 && to="timeout 8"  # timeout is optional: it is missing on some phones
+  found="$(${to} getent ahosts "${name}." | awk '$1 !~ /^(127\.|0\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|::1?$|::ffff:|f[cd]|fe80)/{n++} END{print n+0}')"
+  [ -n "${found}" ] || found=0
   if [ "${found}" -gt 0 ]; then echo "operator gateway: found (${name}), worth a try. The operator can still refuse your SIM or this phone"
   else echo "operator gateway: nothing published under the standard name (${name}). It may not work, but some operators use another name or answer only in their country: you can still try"; fi
 }
