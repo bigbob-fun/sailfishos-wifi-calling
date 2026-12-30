@@ -11,7 +11,7 @@ Calls of the normal Phone app go through Wi-Fi when you are connected, and move 
 - **Your operator must allow Wi-Fi calling** for your SIM. On my side, I can only test with « Free Mobile »: please tell me how it goes with yours.
 - **Emergency calls over Wi-Fi are not tested.** Do not rely on this for emergency calls.
 - **Not tested without any mobile coverage, nor in flight mode.** The service sends nothing in flight mode.
-- **With the operator « Free Mobile », SMS you send still leave through the mobile network.** SMS you receive come through Wi-Fi. The modem has a built-in list of operators without SMS over Wi-Fi, and « Free Mobile » is in it. Most operators are not in that list, so it may work with yours (not tested).
+- **With the operator « Free Mobile », SMS you send still leave through the mobile network.** SMS you receive come through Wi-Fi. « Free Mobile » has accepted SMS over Wi-Fi [since July 2024](https://www.universfreebox.com/article/568909/free-mobile-annonce-lactivation-du-sms-par-wifi-pour-tous-ses-abonnes) (in French), but the modem of the phone has a built-in list of operators without it, and « Free Mobile » is still in that list. Owners of a Galaxy Note 20 and a Xiaomi Redmi 10 report the same problem with this operator [in this topic](https://forum.universfreebox.com/t/impossible-denvoyer-des-sms-via-wifi-en-mode-avion-wifi-active-ou-sans-reseau-mobile-mais-avec-wifi-note-20/75961) (in French). Most operators are not in the list, so it may work with yours (not tested).
 - **Only in the country of your SIM.** Abroad, the service switches itself off.
 - **The second SIM slot is not tested.** One SIM at a time.
 - **Battery use is not measured yet.**
