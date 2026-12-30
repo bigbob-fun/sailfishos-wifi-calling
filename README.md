@@ -4,14 +4,14 @@ Calls of the normal Phone app go through Wi-Fi when you are connected, and move 
 
 ![Status bar: Bluetooth, Wi-Fi calling icon, Wi-Fi, 4G](screenshots/status-bar-icon.png)
 
-**Tested only with the French operator Free, on one phone:** Jolla Phone 2026, Sailfish OS 5.2.0.23. It is a beta: please read the limits first.
+**Tested only with the French operator « Free Mobile », on one phone:** Jolla Phone 2026, Sailfish OS 5.2.0.23. It is a beta: please read the limits first.
 
 ## Limits
 
-- **Your operator must allow Wi-Fi calling** for your SIM. On my side, I can only test with Free: please tell me how it goes with yours.
+- **Your operator must allow Wi-Fi calling** for your SIM. On my side, I can only test with « Free Mobile »: please tell me how it goes with yours.
 - **Emergency calls over Wi-Fi are not tested.** Do not rely on this for emergency calls.
 - **Not tested without any mobile coverage, nor in flight mode.** The service sends nothing in flight mode.
-- **SMS you send still leave through the mobile network.** SMS you receive come through Wi-Fi.
+- **With the operator « Free Mobile », SMS you send still leave through the mobile network.** SMS you receive come through Wi-Fi. The modem has a built-in list of operators without SMS over Wi-Fi, and « Free Mobile » is in it. Most operators are not in that list, so it may work with yours (not tested).
 - **Only in the country of your SIM.** Abroad, the service switches itself off.
 - **The second SIM slot is not tested.** One SIM at a time.
 - **Battery use is not measured yet.**
@@ -19,7 +19,7 @@ Calls of the normal Phone app go through Wi-Fi when you are connected, and move 
 
 ## What was tested
 
-All tests were made **only with a SIM of the French operator Free** (Free Mobile, 208-15), on one phone.
+All tests were made **only with a SIM of the French operator « Free Mobile »** (208-15), on one phone.
 
 | | At home, Wi-Fi connected | Outside, 4G only |
 |---|---|---|
