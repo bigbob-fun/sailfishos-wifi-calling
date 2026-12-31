@@ -37,6 +37,7 @@ All tests were made **only with a SIM of the French operator « Free Mobile »**
 | Incoming call after 10 minutes, screen off | ✅ over Wi-Fi |
 | Calls with a Bluetooth headset | ✅ Wi-Fi and 4G |
 | Restart of the phone | ✅ comes back by itself |
+| Wi-Fi calling slips back to the mobile network on its own | ✅ announced again by the daemon, no manual restart |
 | Flight mode with Wi-Fi, or no mobile coverage at all | ❓ not tested |
 | Emergency calls over Wi-Fi | ❓ not tested |
 | Another operator, another country, second SIM slot | ❓ not tested |

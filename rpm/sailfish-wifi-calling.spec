@@ -1,6 +1,6 @@
 Name:       sailfish-wifi-calling
 Summary:    Wi-Fi calling on the Jolla Phone 2026 (MediaTek MT6858)
-Version:    0.2.2
+Version:    0.2.3
 Release:    1
 License:    BSD-3-Clause
 BuildArch:  noarch
@@ -54,6 +54,10 @@ systemctl daemon-reload || :
 %ghost %config(noreplace) /etc/wifi-calling.conf
 
 %changelog
+* Thu Dec 31 2026 BigBob <bigbob.fun@gmail.com> - 0.2.3-1
+- Self-heal: when the Wi-Fi is announced and the signal is good but the modem stays on the mobile network (a failed ePDG hand-over, seen in the field after leaving and returning to the Wi-Fi), the daemon announces the Wi-Fi again by itself, exactly as a service restart would, instead of waiting for the user to notice and restart it.
+- The re-announcement is held back during a call and when the Wi-Fi is too weak, so the modem's own fall-back to mobile is never fought.
+
 * Wed Dec 30 2026 BigBob <bigbob.fun@gmail.com> - 0.2.2-1
 - Runs on the stock BusyBox shell: bash is no longer needed (shebang /bin/sh, no bashisms).
 - Drop the dependency on bash.

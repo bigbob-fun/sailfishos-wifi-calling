@@ -5,11 +5,12 @@
 # Never logs a network name, an address or a phone number.
 set -u; export LC_ALL=C
 tick="${WFC_TICK:-15}"; call_tick="${WFC_CALL_TICK:-2}"; settle="${WFC_SETTLE:-1}"; ims_wait="${WFC_IMS_WAIT:-20}"
+heal_after="${WFC_HEAL:-4}"; heal_rssi="${WFC_HEAL_RSSI:--82}"   # self-heal: ticks the modem may stay on mobile while announced (4 x 15 s = 1 min), and the weakest Wi-Fi still worth re-announcing on
 sim_operators=""; home_mcc=""; country=""; modem="/ril_0"; slot="slot1"; relay="yes"
 [ -r /etc/wifi-calling.conf ] && . /etc/wifi-calling.conf
 svc="vendor.mediatek.hardware.mtkradioex.ims.IMtkRadioExIms/${slot}"; run_dir=/run/wifi-calling
 ims_with_wifi="1 0 1 0 1 1"; ims_plain="1 0 0 0 1 1"   # volte vilte vowifi viwifi sms eims; the second one is oFono's own setting
-serial=860000; failed=0; state=off; sent=""; last_rssi=""; last_mcc=""; reason=""; ap=""; rssi=""; again=0; idle=0; incall=0; count=0; path=mobile; shown=""; since=""; user=""; ipmon_pid=""; dbus_pid=""
+serial=860000; failed=0; state=off; sent=""; last_rssi=""; last_mcc=""; reason=""; ap=""; rssi=""; again=0; idle=0; incall=0; count=0; path=unknown; stuck=0; shown=""; since=""; user=""; ipmon_pid=""; dbus_pid=""
 mkdir -p /run/wifi-calling; chmod 755 /run/wifi-calling
 tmo="$(command -v timeout 2>/dev/null || true)"   # timeout is optional: the base busybox has no such applet
 to(){ local _s="$1"; shift; if [ -n "${tmo}" ]; then "${tmo}" "${_s}" "$@"; else "$@"; fi; }   # run under a time limit if timeout exists, else plain
@@ -102,7 +103,8 @@ read_path(){  # the modem reports each change in the radio log; only the lines s
   case "${last}" in +EWFC:1) path=wifi;; +EWFC:*) path=mobile;; esac
   if [ "${state}" = on ] && [ "${path}" = wifi ]; then show true; else show false; fi
 }
-forget_path(){ path=mobile; since="$(date +%s)"; }   # radio off or restarted: older lines say nothing any more
+forget_path(){ path=unknown; since="$(date +%s)"; }   # radio off or restarted: older lines say nothing any more
+good_signal(){ case "${rssi}" in -[0-9]*) [ "${rssi%%.*}" -ge "${heal_rssi}" ];; *) return 0;; esac; }   # false only when the Wi-Fi is too weak to fight the modem's own fallback
 
 # ---- actions
 level(){  # real level in dBm: the modem itself leaves a weak Wi-Fi
@@ -190,5 +192,9 @@ while :; do
     if { [ "${again}" = 1 ] && [ "${reason}" != "mobile radio off" ]; } || [ "${failed}" = 1 ] || [ "${idle}" -ge 20 ]; then idle=0; sync   # events do the work; every 5 min is only a safety net
     elif [ "${state}" = on ]; then old="${ap}"; read_link; if [ "${ap}" != "${old}" ]; then sync; else level; fi; fi
     { [ "${state}" = on ] || [ "${shown}" != false ]; } && read_path
+    # self-heal: announced, Wi-Fi present and good, but the modem stays on the mobile network -> announce again, like a restart
+    if [ "${state}" = on ] && [ "${path}" = mobile ] && [ "${incall}" = 0 ] && good_signal; then
+      stuck=$((stuck+1)); [ "${stuck}" -lt "${heal_after}" ] || { stuck=0; say "Wi-Fi calling stuck on the mobile network, announcing the Wi-Fi again"; again=1; sync; read_path; }
+    else stuck=0; fi
   else say "event source lost"; stop_events; undo; exit 1; fi
 done

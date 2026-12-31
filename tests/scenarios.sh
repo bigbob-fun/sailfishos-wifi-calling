@@ -92,6 +92,20 @@ group_F(){  # the icon follows what the modem reports, not what we asked for
   modem 1; until_ '[ "$(icon)" = true ]'; term; t "service stopped: icon removed" '[ "$(icon)" = false ]'
   touch /t/nosession; : >/t/icon; new; start; until_ '[ "$(n "^43 1 1")" = 1 ]'; modem 1; quiet; rm /t/nosession; until_ '[ "$(icon)" = true ]'; t "phone not unlocked yet at start: icon comes later" '[ "$(icon)" = true ]'; term
 }
+group_G(){  # self-heal: announce again when the modem stays on the mobile network despite a good Wi-Fi (bug: VoWiFi needed a manual restart)
+  export WFC_HEAL=2 WFC_HEAL_RSSI=-82
+  modem(){ echo "$(date +%s) x handleWfcStateChanged, +EWFC:$1" >>/t/radiolog; }
+  modem 1   # the modem starts on Wi-Fi
+  start; until_ '[ "$(n "^43 1 1")" = 1 ]'; quiet
+  new; quiet; quiet; t "modem on Wi-Fi: left alone, no re-announcement" '[ "$(n "^41")" = 0 ]'
+  new; modem 0; until_ '[ "$(n "^43 1 1")" -ge 1 ]'; t "modem stuck on mobile: full announcement again, like a restart" '[ "$(n "^41 1 0 1 0 1 1 1$")" -ge 1 ] && [ "$(n "^53 .*u 1 6 1")" -ge 1 ] && [ "$(n "^52 ")" -ge 1 ] && [ "$(n "^54 ")" -ge 1 ] && [ "$(n "^49 ")" -ge 1 ]'
+  modem 1; quiet; new; quiet; quiet; t "modem back on Wi-Fi: re-announcements stop" '[ "$(n "^41")" = 0 ]'
+  new; set_ rssi -90; until_ '[ "$(n "^56 -90")" = 1 ]'; new; modem 0; quiet; quiet; quiet; t "Wi-Fi too weak: left to the modem, no re-announcement" '[ "$(n "^41")" = 0 ]'; set_ rssi -60; until_ '[ "$(n "^56 -60")" = 1 ]'
+  new; modem 1; quiet
+  echo 'x "State" s "active"' > /t/voice; echo 'signal time=1 sender=:1 member=CallAdded' >> /t/events; sleep 1
+  new; modem 0; quiet; quiet; quiet; t "during a call: handover left alone, no re-announcement" '[ "$(n "^41")" = 0 ]'
+  : > /t/voice; echo 'signal time=2 sender=:1 member=CallRemoved' >> /t/events; sleep 1; term
+}
 "group_$1"
 t "no address, name or number in the journal" '! grep -qE "([0-9]{1,3}\.){3}|:.*:.*:|Te st|[0-9]{7}" /t/alllog /t/log'
 echo "RESULT ${ok} OK, ${ko} KO"; [ "$ko" = 0 ]
