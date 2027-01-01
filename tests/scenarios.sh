@@ -4,7 +4,7 @@ ok=0; ko=0; t(){ if eval "$2"; then ok=$((ok+1)); echo "  OK   $1"; else ko=$((k
 set_(){ echo "$2" > "/t/$1"; }; ev(){ echo "   string \"$1\"" >> /t/events; }; ipev(){ echo "9: wlan0 inet x" >> /t/ipevents; }
 n(){ grep -cE "$1" /t/calls; }; new(){ : > /t/calls; }; last(){ tail -1 /t/log; }
 start(){ cat /t/log >> /t/alllog 2>/dev/null; : > /t/log; /src/daemon >>/t/log 2>&1 & P=$!; }
-until_(){ local i; for i in $(seq 60); do eval "$1" && return 0; sleep 0.1; done; return 1; }
+until_(){ local i; for i in $(seq 150); do eval "$1" && return 0; sleep 0.1; done; return 1; }
 quiet(){ sleep 2.2; }
 term(){ kill -TERM "$P"; local i; for i in $(seq 80); do kill -0 "$P" 2>/dev/null || return 0; sleep 0.1; done; return 1; }
 sleep 1000 & R1=$!; sleep 1001 & R2=$!
@@ -46,6 +46,7 @@ new; touch /t/refuse; start; quiet; rm /t/refuse; until_ '[ "$(last)" = "Wi-Fi a
 pkill -f "tail -n0 -F /t/events"; until_ '! kill -0 $P 2>/dev/null'; wait $P; r=$?; t "event source lost: ends with an error, undone" '[ "$r" = 1 ] && [ ! -e /run/wifi-calling/announced ]'
 }
 group_D(){  # slow normal period (6 s), fast one during a call (0.5 s)
+  echo "$(date +%s) +EWFC:1" >>/t/radiolog   # calls already on Wi-Fi
   start; until_ '[ "$(n "^43 1 1")" = 1 ]'; sleep 1
   new; set_ rssi -80; sleep 2.5; t "no call: level not read at once" '[ ! -s /t/calls ]'
   set_ rssi -60; echo 'x "State" s "active"' > /t/voice; echo 'signal time=1 sender=:1 member=CallAdded' >> /t/events; sleep 1; new
@@ -81,16 +82,19 @@ group_E(){  # the wifi-calling command: settings, checks, and the daemon without
 }
 group_F(){  # the icon follows what the modem reports, not what we asked for
   icon(){ tail -1 /t/icon 2>/dev/null; }; modem(){ echo "$(date +%s) x handleWfcStateChanged, +EWFC:$1" >>/t/radiolog; }; : >/t/icon; modem 0
-  start; until_ '[ "$(n "^43 1 1")" = 1 ]'; quiet; t "Wi-Fi announced, modem still on 4G: no icon" '[ "$(icon)" = false ]'
-  modem 1; until_ '[ "$(icon)" = true ]'; t "modem on Wi-Fi: icon" 'true && [ "$(icon)" = true ]'
+  start; until_ '[ "$(n "^43 1 1")" = 1 ]'; until_ '[ "$(icon)" = negotiating ]'; t "Wi-Fi announced: the icon blinks" '[ "$(icon)" = negotiating ] && [ "$(cat /t/active_key)" = false ]'
+  quiet; quiet; t "no answer of the modem, no refusal: no icon" '[ "$(icon)" = off ]'
+  modem 1; until_ '[ "$(icon)" = active ]'; t "modem on Wi-Fi: icon" 'true && [ "$(icon)" = active ]'
   a="$(wc -l </t/icon)"; quiet; t "no change: written once, and only recent lines read" '[ "$(wc -l </t/icon)" = "$a" ] && [ "$(tail -1 /t/logreads)" -gt "$(( $(date +%s) - 10 ))" ]'
-  modem 0; until_ '[ "$(icon)" = false ]'; t "modem back on 4G by itself: icon removed" '[ "$(icon)" = false ]'
-  modem 1; until_ '[ "$(icon)" = true ]'; set_ wifi idle; ev State; until_ '[ "$(icon)" = false ]'; t "Wi-Fi lost: icon removed" '[ "$(icon)" = false ]'
-  sleep 3; set_ wifi online; ev State; until_ '[ "$(icon)" = true ]'; t "Wi-Fi back while the modem never left: icon back" '[ "$(icon)" = true ]'
-  set_ online false; ev Online; until_ '[ "$(icon)" = false ]'; t "airplane mode: icon removed" '[ "$(icon)" = false ]'
-  sleep 3; set_ online true; ev Online; quiet; t "radio back: no icon before the modem says so" '[ "$(icon)" = false ]'
-  modem 1; until_ '[ "$(icon)" = true ]'; term; t "service stopped: icon removed" '[ "$(icon)" = false ]'
-  touch /t/nosession; : >/t/icon; new; start; until_ '[ "$(n "^43 1 1")" = 1 ]'; modem 1; quiet; rm /t/nosession; until_ '[ "$(icon)" = true ]'; t "phone not unlocked yet at start: icon comes later" '[ "$(icon)" = true ]'; term
+  kill $R1; sleep 1001 & R3=$!; set_ radio $R3; modem 1; for i in 1 2 3 4 5 6 7; do ev State; sleep 0.5; done; until_ 'grep -q "new radio service" /t/log'; quiet; quiet
+  t "radio service restarted, seen after the modem took the Wi-Fi: icon still there" 'grep -q "new radio service" /t/log && [ "$(icon)" = active ]'
+  modem 0; until_ '[ "$(icon)" = off ]'; t "modem back on 4G by itself: icon removed" '[ "$(icon)" = off ]'
+  modem 1; until_ '[ "$(icon)" = active ]'; set_ wifi idle; ev State; until_ '[ "$(icon)" = off ]'; t "Wi-Fi lost: icon removed" '[ "$(icon)" = off ]'
+  sleep 3; set_ wifi online; ev State; until_ '[ "$(icon)" = active ]'; t "Wi-Fi back while the modem never left: icon back" '[ "$(icon)" = active ]'
+  set_ online false; ev Online; until_ '[ "$(icon)" = off ]'; t "airplane mode: icon removed" '[ "$(icon)" = off ]'
+  sleep 3; set_ online true; ev Online; quiet; t "radio back: not active before the modem says so" '[ "$(icon)" != active ]'
+  modem 1; until_ '[ "$(icon)" = active ]'; term; t "service stopped: icon removed" '[ "$(icon)" = off ]'
+  touch /t/nosession; : >/t/icon; new; start; until_ '[ "$(n "^43 1 1")" = 1 ]'; modem 1; quiet; rm /t/nosession; until_ '[ "$(icon)" = active ]'; t "phone not unlocked yet at start: icon comes later" '[ "$(icon)" = active ]'; term
 }
 group_G(){  # self-heal: announce again when the modem stays on the mobile network despite a good Wi-Fi (bug: VoWiFi needed a manual restart)
   export WFC_HEAL=2 WFC_HEAL_RSSI=-82
@@ -105,6 +109,32 @@ group_G(){  # self-heal: announce again when the modem stays on the mobile netwo
   echo 'x "State" s "active"' > /t/voice; echo 'signal time=1 sender=:1 member=CallAdded' >> /t/events; sleep 1
   new; modem 0; quiet; quiet; quiet; t "during a call: handover left alone, no re-announcement" '[ "$(n "^41")" = 0 ]'
   : > /t/voice; echo 'signal time=2 sender=:1 member=CallRemoved' >> /t/events; sleep 1; term
+}
+icon(){ tail -1 /t/icon 2>/dev/null; }; icons(){ uniq /t/icon | tr '\n' ' '; }; resets(){ cat /t/resets 2>/dev/null | wc -l; }; windows(){ cat /t/windows 2>/dev/null | wc -l; }
+W=/var/lib/wifi-calling/worked; log(){ grep -q "$1" /t/log; }
+group_H(){  # the modem refuses every move to Wi-Fi until it is restarted
+  export WFC_HEAL=2; mkdir -p /var/lib/wifi-calling; touch /t/accepting; : >/t/icon; start; until_ '[ "$(icon)" = active ]'; quiet
+  t "calls on Wi-Fi: operator remembered, not the SIM number" '[ "$(cat $W)" = 20815 ] && [ "$(cat /t/active_key)" = true ]'
+  rm /t/accepting; touch /t/refusing /t/reset_helps; set_ wifi idle; ev State; until_ '[ "$(icon)" = off ]'; echo "$(date +%s) +EWFC:0" >>/t/radiolog; sleep 3
+  : >/t/icon; set_ wifi online; ev State; until_ '[ "$(resets)" = 1 ]'; until_ '[ "$(icon)" = active ]'
+  t "back home, refused: announced again, modem restarted once, calls back" '[ "$(resets)" = 1 ] && log "refused the Wi-Fi, announcing it again" && [ "$(icon)" = active ]'
+  t "icon: blinks, crossed and blinks, blinks, steady" '[ "$(icons)" = "negotiating repairing negotiating active " ]'
+  quiet; quiet; t "a while after the repair: icon still there, announced once" '[ "$(icon)" = active ] && ! log "new radio service"'
+  t "repaired: no window, nothing pending" '[ "$(windows)" = 0 ] && [ ! -e /run/wifi-calling/reset-pending ]'
+  rm -f /t/accepting; touch /t/refusing; echo "$(date +%s) +EWFC:0" >>/t/radiolog; until_ '[ "$(icon)" = failed ]'
+  t "same failure soon after: no second restart of the modem, no window" '[ "$(resets)" = 1 ] && [ "$(icon)" = failed ] && [ "$(windows)" = 0 ]'
+  term; t "stopped: icon removed" '[ "$(icon)" = off ]'
+}
+group_I(){
+  mkdir -p /var/lib/wifi-calling; touch /t/refusing; : >/t/icon; start; until_ '[ "$(icon)" = failed ]'; t "never worked with this operator: crossed icon, modem left alone, no window" '[ "$(resets)" = 0 ] && [ "$(icon)" = failed ] && [ "$(windows)" = 0 ]'; term
+  echo 20815 >$W; set_ locked '1 "pin"'; set_ ofono_start 900000000; start; until_ '[ "$(windows)" = 1 ]'; t "oFono may not know the PIN: modem left alone, window instead" '[ "$(resets)" = 0 ] && log "may not know the SIM PIN"'
+  rm /t/ofono_start; rm -f /run/wifi-calling/asked /t/windows; term; echo 'x "State" s "active"' >/t/voice
+  start; echo 'signal time=1 sender=:1 member=CallAdded' >> /t/events; sleep 5; t "during a call: modem never restarted" '[ "$(resets)" = 0 ]'
+  : >/t/voice; echo 'signal time=2 sender=:1 member=CallRemoved' >> /t/events; until_ '[ "$(windows)" = 1 ]'; t "call over, modem restarted without success: window, once" '[ "$(resets)" = 1 ] && [ "$(windows)" = 1 ] && [ "$(icon)" = failed ]'
+  : >/t/sys; echo "'stay'" >/t/answer; quiet; t "stay as is: no restart of the phone, icon still crossed" '! grep -q reboot /t/sys && [ "$(icon)" = failed ]'
+  set_ wifi idle; ev State; until_ '[ "$(icon)" = off ]'; t "Wi-Fi left: no icon" '[ "$(icon)" = off ]'; set_ wifi online; ev State; until_ '[ "$(icon)" = failed ]'; quiet; t "back again: no new restart of the modem, no new window" '[ "$(resets)" = 1 ] && [ "$(windows)" = 1 ]'
+  term; rm -f /run/wifi-calling/{asked,last-reset,reset-pending} /t/windows; start; until_ '[ "$(windows)" = 1 ]'; echo 'x "State" s "active"' >/t/voice; echo "'restart'" >/t/answer; quiet; t "restart chosen during a call: waits" '! grep -q reboot /t/sys'
+  : >/t/voice; until_ 'grep -q reboot /t/sys'; quiet; t "restart chosen: phone restarted once" '[ "$(grep -c reboot /t/sys)" = 1 ]'; term
 }
 "group_$1"
 t "no address, name or number in the journal" '! grep -qE "([0-9]{1,3}\.){3}|:.*:.*:|Te st|[0-9]{7}" /t/alllog /t/log'

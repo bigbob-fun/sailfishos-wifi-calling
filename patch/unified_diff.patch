@@ -1,18 +1,37 @@
 --- a/usr/share/lipstick-jolla-home-qt5/statusarea/StatusArea.qml
 +++ b/usr/share/lipstick-jolla-home-qt5/statusarea/StatusArea.qml
-@@ -179,6 +179,17 @@
+@@ -179,6 +179,36 @@
                  anchors.verticalCenter: parent.verticalCenter
                  visible: opacity > 0.0
              }
 +            Icon {
-+                // bigbob.fun-wifi-calling: shown while the modem has its calls on Wi-Fi
++                // bigbob.fun-wifi-calling: what the sailfish-wifi-calling service reports
++                // negotiating = blinks, active = steady, repairing = crossed and blinks, failed = crossed
++                id: wifiCallingIcon
++
++                readonly property string callState: wifiCallingState.value
++                readonly property bool crossed: callState === "repairing" || callState === "failed"
++                readonly property bool known: crossed || callState === "negotiating" || callState === "active"
++                readonly property bool blinking: callState === "negotiating" || callState === "repairing"
++                property real blinkOpacity: 1.0
++
 +                anchors.verticalCenter: parent.verticalCenter
-+                visible: wifiCallingActive.value === true && status == Image.Ready
-+                source: "/usr/share/sailfish-wifi-calling/icon-status-wifi-calling.png"
++                visible: known && status == Image.Ready
++                opacity: blinking ? blinkOpacity : 1.0
++                source: "/usr/share/sailfish-wifi-calling/icon-status-wifi-calling" + (crossed ? "-off.png" : ".png")
++
 +                ConfigurationValue {
-+                    id: wifiCallingActive
-+                    key: "/apps/sailfish-wifi-calling/active"
-+                    defaultValue: false
++                    id: wifiCallingState
++                    key: "/apps/sailfish-wifi-calling/state"
++                    defaultValue: "off"
++                }
++                SequentialAnimation {
++                    id: wifiCallingBlink
++                    // stops with the display
++                    running: wifiCallingIcon.blinking && statusArea.recentlyOnDisplay
++                    loops: Animation.Infinite
++                    NumberAnimation { target: wifiCallingIcon; property: "blinkOpacity"; from: 1.0; to: 0.2; duration: 700; easing.type: Easing.InOutQuad }
++                    NumberAnimation { target: wifiCallingIcon; property: "blinkOpacity"; from: 0.2; to: 1.0; duration: 700; easing.type: Easing.InOutQuad }
 +                }
 +            }
              ConnectionStatusIndicator {

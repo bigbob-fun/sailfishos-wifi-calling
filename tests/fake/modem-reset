@@ -1,0 +1,7 @@
+#!/bin/bash
+# the modem stops, comes back, and accepts the Wi-Fi again if the scenario says so
+echo reset >> /t/resets
+[ -e /t/reset_fails ] && { echo "modem stop refused: test"; exit 1; }
+kill "$(cat /t/radio)" 2>/dev/null; sleep 1002 >/dev/null 2>&1 & echo $! > /t/radio   # the radio service restarts with the modem
+[ -e /t/reset_helps ] && { rm -f /t/refusing; touch /t/accepting; }
+echo false > /t/online; ( sleep 1; echo true > /t/online ) >/dev/null 2>&1 &

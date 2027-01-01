@@ -38,6 +38,7 @@ All tests were made **only with a SIM of the French operator « Free Mobile »**
 | Calls with a Bluetooth headset | ✅ Wi-Fi and 4G |
 | Restart of the phone | ✅ comes back by itself |
 | Wi-Fi calling slips back to the mobile network on its own | ✅ announced again by the daemon, no manual restart |
+| Modem restarted by the service | ✅ calls back on Wi-Fi, no PIN to enter |
 | Flight mode with Wi-Fi, or no mobile coverage at all | ❓ not tested |
 | Emergency calls over Wi-Fi | ❓ not tested |
 | Another operator, another country, second SIM slot | ❓ not tested |
@@ -49,15 +50,21 @@ All tests were made **only with a SIM of the French operator « Free Mobile »**
 |---|---|
 | `ofono-binder-plugin` (rebuilt) | lets the modem open its operator connection (IMS) over Wi-Fi |
 | `sailfish-wifi-calling` | service that tells the modem about the Wi-Fi network, as Android does, and the `wifi-calling` command |
-| patch *Status bar: Wi-Fi calling icon* | small handset with waves, shown while the modem really has its calls on Wi-Fi |
+| patch *Status bar: Wi-Fi calling icon* | small handset with waves: shows whether calls are on Wi-Fi, and the repair |
 
 The modem does the rest itself: encrypted tunnel to the operator, registration and voice.
 
 ## Install
 
-You need [developer mode](https://docs.sailfishos.org/Support/Help_Articles/Enabling_Developer_Mode/), and [Patchmanager](https://openrepos.net/content/patchmanager/patchmanager) 3.x for the icon. Back up your data first: **the package that runs the whole telephony is replaced.** Keep another phone within reach.
+**First install.** You need [developer mode](https://docs.sailfishos.org/Support/Help_Articles/Enabling_Developer_Mode/), and [Patchmanager](https://openrepos.net/content/patchmanager/patchmanager) 3.x for the icon. Back up your data first: **the package that runs the whole telephony is replaced.** Keep another phone within reach.
 
-**1. Keep the stock package**, to be able to go back. In a terminal on the phone, open a root shell with `devel-su`, then:
+1. In a terminal on the phone, open a root shell:
+
+```
+devel-su
+```
+
+2. Keep the stock package, to be able to go back:
 
 ```
 mkdir -p /root/stock-wifi-calling && cd /root/stock-wifi-calling
@@ -67,22 +74,48 @@ ls
 
 Go on only if the `ofono-binder-plugin` file is there.
 
-**2. Install.** As root (`devel-su`), download the newest [release](https://github.com/bigbob-fun/sailfishos-wifi-calling/releases) into a dedicated folder and install from there, so no other package can be touched:
+3. Get what the version needs, and download it:
 
 ```
-mkdir -p ~/bigbob-deployments && cd ~/bigbob-deployments && rm -f ./*.rpm
-curl -fsSL https://api.github.com/repos/bigbob-fun/sailfishos-wifi-calling/releases/latest | grep -oE '"browser_download_url": *"[^"]+\.rpm"' | cut -d '"' -f4 | while read -r u; do curl -JLO "$u"; done
-rpm -Uvh ./*.rpm
+for p in python3-base libsailfishapp-launcher; do rpm -q $p || pkcon -p -y install $p; done
 ```
 
-**3. Restart the phone**, enter your PIN, and check that a normal call works.
+```
+mkdir -p /root/bigbob-deployments && cd /root/bigbob-deployments && rm -f ./*.rpm
+curl -fsSL https://api.github.com/repos/bigbob-fun/sailfishos-wifi-calling/releases/latest | grep -oE '"browser_download_url": *"[^"]+\.rpm"' | cut -d '"' -f4 | while read -r u; do curl -fsSJLO "$u"; done
+ls
+```
 
-**4. Turn it on**, as root:
+Go on only if you see two files: `ofono-binder-plugin` and `sailfish-wifi-calling`.
+
+4. Install, then restart the phone:
+
+```
+rpm -Uvh --replacepkgs ./*.rpm
+```
+
+```
+systemctl reboot
+```
+
+5. Enter your PIN and check that a normal call works. Then, in a root shell again (`devel-su`), turn Wi-Fi calling on:
 
 ```
 wifi-calling setup
 wifi-calling on
 ```
+
+6. Connected to Wi-Fi, wait one minute, then check:
+
+```
+wifi-calling status
+```
+
+`modem: calls go through Wi-Fi` means that it works.
+
+7. The icon (optional): turn on *Status bar: Wi-Fi calling icon* in Settings → Patchmanager. The home screen restarts and closes your apps.
+
+### About `wifi-calling setup`
 
 `setup` reads the operator and the country of your SIM, and writes them to `/etc/wifi-calling.conf`. Check that the line it shows is right. If you change your SIM, run it again.
 
@@ -91,15 +124,45 @@ It also looks in the DNS for the Wi-Fi calling gateway that many operators publi
 - **found**: worth a try, but the operator can still refuse your SIM or this phone;
 - **nothing published**: it may not work, but some operators use another name or answer only in their country. You can still try.
 
-**5. Check.** Connected to Wi-Fi, wait one minute, then as root:
+If `wifi-calling status` still says "mobile network" after a few minutes, your operator probably refuses: use `wifi-calling off`.
+
+## Update
+
+**Update from an older version.** In a terminal on the phone, copy and paste these blocks, one after the other.
+
+1. Open a root shell:
 
 ```
-wifi-calling status
+devel-su
 ```
 
-`modem: calls go through Wi-Fi` means that it works. If it still says "mobile network" after a few minutes, your operator probably refuses: use `wifi-calling off`.
+2. Get what the new version needs, and download it:
 
-**6. The icon (optional):** turn on *Status bar: Wi-Fi calling icon* in Settings → Patchmanager. The home screen restarts and closes your apps. The icon can take about 15 seconds to follow a change.
+```
+for p in python3-base libsailfishapp-launcher; do rpm -q $p || pkcon -p -y install $p; done
+```
+
+```
+mkdir -p /root/bigbob-deployments && cd /root/bigbob-deployments && rm -f ./*.rpm
+curl -fsSL https://api.github.com/repos/bigbob-fun/sailfishos-wifi-calling/releases/latest | grep -oE '"browser_download_url": *"[^"]+\.rpm"' | cut -d '"' -f4 | while read -r u; do curl -fsSJLO "$u"; done
+ls
+```
+
+Go on only if you see two files: `ofono-binder-plugin` and `sailfish-wifi-calling`.
+
+3. Install:
+
+```
+rpm -Uvh --replacepkgs ./*.rpm
+```
+
+4. Restart the phone. This also loads the new icon:
+
+```
+systemctl reboot
+```
+
+Your settings are kept: there is nothing else to do.
 
 A Sailfish OS update may put the stock `ofono-binder-plugin` back: Wi-Fi calling then stops, and `wifi-calling status` says so. Install these packages again only if they are made for the new version.
 
@@ -107,13 +170,44 @@ A Sailfish OS update may put the stock `ofono-binder-plugin` back: Wi-Fi calling
 
 `wifi-calling off` is enough to have calls on the mobile network only.
 
-To remove everything, turn the patch off in Patchmanager, then as root, and restart the phone:
+**Go back to 0.2.3.** Turn the icon patch off in Patchmanager, then as root (`devel-su`):
+
+```
+mkdir -p /root/bigbob-deployments && cd /root/bigbob-deployments && rm -f ./*.rpm
+curl -fsSL https://api.github.com/repos/bigbob-fun/sailfishos-wifi-calling/releases/tags/v0.2.3 | grep -oE '"browser_download_url": *"[^"]+\.rpm"' | cut -d '"' -f4 | while read -r u; do curl -fsSJLO "$u"; done
+ls
+rpm -Uvh --oldpackage ./*.rpm
+```
+
+Then turn the patch on again.
+
+**Remove everything.** Turn the icon patch off in Patchmanager, then as root:
 
 ```
 wifi-calling off
 rpm -e sailfish-wifi-calling
-cd /root/stock-wifi-calling && rpm -Uvh --oldpackage *.rpm
+cd /root/stock-wifi-calling && rpm -Uvh --oldpackage ./*.rpm
 ```
+
+Then restart the phone.
+
+## The icon
+
+| Icon | State | What is going on |
+|:---:|---|---|
+| ![blinks](screenshots/icon-negotiating.gif) | Blinks | the modem is negotiating with the operator |
+| ![steady](screenshots/icon-active.png) | Steady | calls go through Wi-Fi |
+| ![crossed and blinks](screenshots/icon-repairing.gif) | Crossed and blinks | automatic repair: the modem is restarting |
+| ![crossed](screenshots/icon-failed.png) | Crossed and steady | the repair was not enough: calls use the mobile network |
+| (none) | Absent | no Wi-Fi, or Wi-Fi calling not in use |
+
+## Automatic repair
+
+Sometimes, back on Wi-Fi, the modem refuses Wi-Fi calling. The service announces the Wi-Fi again, then restarts the modem only. You do not have to enter the PIN. **The mobile network is off for less than one minute, emergency calls included.**
+
+It never does this during a call, and only where Wi-Fi calling already worked with your operator. If the repair fails, the phone asks once: *Restart now* or *Stay as is*. To start the repair yourself, as root: `wifi-calling repair`.
+
+The repair was tested with a simulated refusal and a real restart of the modem. It is not yet confirmed on a real failure.
 
 ## What leaves the phone
 

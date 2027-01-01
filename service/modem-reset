@@ -1,0 +1,26 @@
+#!/usr/bin/python3 -I
+# Restarts the modem only, not the phone: MediaTek's own "deep flight" request, stop then start.
+# Nothing is written to the phone's storage. The mobile network is off for about 45 seconds.
+import fcntl
+import os
+import sys
+import time
+
+ENTER, LEAVE = 0x430E, 0x430F  # _IO('C', 14) and _IO('C', 15)
+
+try:
+    fd = os.open("/dev/ccci_ioctl0", os.O_RDWR)
+except OSError as error:
+    sys.exit("modem interface not available: %s" % error.strerror)
+try:
+    fcntl.ioctl(fd, ENTER, 0)
+except OSError as error:
+    sys.exit("modem stop refused: %s" % error.strerror)
+for attempt in range(5):  # once stopped, the modem must be started again
+    try:
+        fcntl.ioctl(fd, LEAVE, 0)
+        sys.exit(0)
+    except OSError as error:
+        last = error.strerror
+        time.sleep(2)
+sys.exit("modem start refused: %s" % last)

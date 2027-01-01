@@ -4,6 +4,7 @@
 #   setup [1|2]    write the settings for the SIM of this slot, 1 by default (root)
 #   on             start the service now and at each boot (root)
 #   off            stop it and go back to 4G calls only (root, not during a call)
+#   repair         restart the modem only, then announce the Wi-Fi again (root, not during a call)
 set -u; export LC_ALL=C
 conf="${WFC_CONF:-/etc/wifi-calling.conf}"; table="${WFC_TABLE:-/usr/share/mobile-broadband-provider-info/serviceproviders.xml}"; hw="${WFC_HW:-/etc/hw-release}"
 modem=/ril_0; [ -r "${conf}" ] && . "${conf}"
@@ -58,5 +59,8 @@ case "${1:-status}" in
       rpm -q ofono-binder-plugin | grep -q 'wfc\.ims\.iwlan' || { echo "the modified ofono-binder-plugin is not installed: nothing done"; exit 1; }
       systemctl enable --now wifi-calling;;
   off) root; in_call && { echo "a call is in progress: not stopped"; exit 1; }; systemctl disable --now wifi-calling;;
-  *) sed -n '2,6p' "$0"; exit 2;;
+  repair) root; right_phone; systemctl -q is-active wifi-calling || { echo "the service is not running: wifi-calling on"; exit 1; }
+      in_call /ril_0 /ril_1 && { echo "a call is in progress: nothing done"; exit 1; }
+      : > "${WFC_RUN:-/run/wifi-calling}/repair"; echo "the modem restarts within 15 seconds; no mobile network for about 45 seconds, emergency calls included";;
+  *) sed -n '2,7p' "$0"; exit 2;;
 esac

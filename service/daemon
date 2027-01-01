@@ -6,11 +6,14 @@
 set -u; export LC_ALL=C
 tick="${WFC_TICK:-15}"; call_tick="${WFC_CALL_TICK:-2}"; settle="${WFC_SETTLE:-1}"; ims_wait="${WFC_IMS_WAIT:-20}"
 heal_after="${WFC_HEAL:-4}"; heal_rssi="${WFC_HEAL_RSSI:--82}"   # self-heal: ticks the modem may stay on mobile while announced (4 x 15 s = 1 min), and the weakest Wi-Fi still worth re-announcing on
+nego_max="${WFC_NEGO:-30}"; nego_tick="${WFC_NEGO_TICK:-3}"; refuse_wait="${WFC_REFUSE_WAIT:-10}"   # negotiation: longest wait for the modem, how often to look (s), shortest wait after a refusal
+reset_gap="${WFC_RESET_GAP:-3600}"; back_max="${WFC_BACK:-90}"; ofono_late="${WFC_OFONO_LATE:-180}"   # modem repair: shortest time between two, longest wait for the network, oFono started later than this after boot may not know the PIN
+reset_cmd="${WFC_RESET_CMD:-/usr/libexec/wifi-calling/modem-reset}"; lib_dir="${WFC_LIB:-/var/lib/wifi-calling}"; logcat="${WFC_LOGCAT:-/system/bin/logcat}"
 sim_operators=""; home_mcc=""; country=""; modem="/ril_0"; slot="slot1"; relay="yes"
 [ -r /etc/wifi-calling.conf ] && . /etc/wifi-calling.conf
 svc="vendor.mediatek.hardware.mtkradioex.ims.IMtkRadioExIms/${slot}"; run_dir=/run/wifi-calling
 ims_with_wifi="1 0 1 0 1 1"; ims_plain="1 0 0 0 1 1"   # volte vilte vowifi viwifi sms eims; the second one is oFono's own setting
-serial=860000; failed=0; state=off; sent=""; last_rssi=""; last_mcc=""; reason=""; ap=""; rssi=""; again=0; idle=0; incall=0; count=0; path=unknown; stuck=0; shown=""; since=""; user=""; ipmon_pid=""; dbus_pid=""
+serial=860000; failed=0; state=off; sent=""; last_rssi=""; last_mcc=""; reason=""; ap=""; rssi=""; again=0; idle=0; incall=0; count=0; path=unknown; stuck=0; refused=0; nego=0; attempt=0; broken=0; retry_at=0; operator=""; window=0; shown=""; since=""; user=""; ipmon_pid=""; dbus_pid=""
 mkdir -p /run/wifi-calling; chmod 755 /run/wifi-calling
 tmo="$(command -v timeout 2>/dev/null || true)"   # timeout is optional: the base busybox has no such applet
 to(){ local _s="$1"; shift; if [ -n "${tmo}" ]; then "${tmo}" "${_s}" "$@"; else "$@"; fi; }   # run under a time limit if timeout exists, else plain
@@ -87,24 +90,108 @@ relay_on(){
 }
 
 # ---- what the modem really does, for the icon of the status bar
-show(){  # show true|false: tells the user's session, tried again later if it is not there yet (before the first unlock)
-  [ "${shown}" = "$1" ] && return 0; local uid name home
+session(){  # finds the user's session; not there before the first unlock
   [ -n "${user}" ] || user="$(loginctl list-users --no-legend 2>/dev/null | awk '$1>=1000{print $1,$2; exit}')"
   uid="${user%% *}"; name="${user#* }"; [ -n "${name:-}" ] && [ -S "/run/user/${uid}/dbus/user_bus_socket" ] || { user=""; return 1; }
-  home="$(getent passwd "${name}" | cut -d: -f6)"
+}
+as_user(){  # runs a command in the user's session
+  local home; home="$(getent passwd "${name}" | cut -d: -f6)"
+  to 5 runuser -u "${name}" -- env HOME="${home}" XDG_RUNTIME_DIR="/run/user/${uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/dbus/user_bus_socket" "$@" 2>/dev/null
+}
+show(){  # show off|negotiating|active|repairing|failed: tried again later if the session is not there yet
+  [ "${shown}" = "$1" ] && return 0; local active=false; session || return 1
+  [ "$1" = active ] && active=true
   shown=""   # unknown until written: a stop in the middle must still remove the icon
-  to 5 runuser -u "${name}" -- env HOME="${home}" XDG_RUNTIME_DIR="/run/user/${uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/dbus/user_bus_socket" dconf write /apps/sailfish-wifi-calling/active "$1" 2>/dev/null && shown="$1"
+  as_user dconf write /apps/sailfish-wifi-calling/state "'$1'" && as_user dconf write /apps/sailfish-wifi-calling/active "${active}" && shown="$1"
+}
+icon(){  # the state the user should see
+  if [ "${state}" != on ]; then show off; elif [ "${path}" = wifi ]; then show active; elif [ "${broken}" = 1 ]; then show failed; elif [ "${nego}" != 0 ]; then show negotiating; else show off; fi
 }
 read_path(){  # the modem reports each change in the radio log; only the lines since the last look are read
-  local now last; now="$(date +%s)"
-  if [ -n "${since}" ]; then last="$(to 5 /system/bin/logcat -d -b radio -T "${since}.000" 2>/dev/null | grep -oE '[+]EWFC:[0-9]' | tail -1)"
-  else last="$(to 5 /system/bin/logcat -d -b radio 2>/dev/null | grep -oE '[+]EWFC:[0-9]' | tail -1)"; fi
+  local now lines last; now="$(date +%s)"
+  if [ -n "${since}" ]; then lines="$(to 5 "${logcat}" -d -b radio -T "${since}.000" 2>/dev/null | grep -oE '[+]EWFC:[0-9]|WFC_WIFI_PDN_ERR_IND')"
+  else lines="$(to 5 "${logcat}" -d -b radio 2>/dev/null | grep -oE '[+]EWFC:[0-9]')"; fi   # first look: an old refusal says nothing about now
   since=$((now-2))
-  case "${last}" in +EWFC:1) path=wifi;; +EWFC:*) path=mobile;; esac
-  if [ "${state}" = on ] && [ "${path}" = wifi ]; then show true; else show false; fi
+  last="$(printf '%s\n' "${lines}" | grep EWFC | tail -1)"; case "${last}" in +EWFC:1) path=wifi;; +EWFC:*) path=mobile;; esac
+  case "$(printf '%s\n' "${lines}" | tail -1)" in WFC_*) refused=1;; +EWFC:1) refused=0;; esac
+  icon
 }
 forget_path(){ path=unknown; since="$(date +%s)"; }   # radio off or restarted: older lines say nothing any more
+new_radio(){  # found up to one period late: what the modem said since this process started counts
+  path=unknown; since="$(awk -v b="$(awk '/^btime/{print $2}' /proc/stat)" '{print int(b+$22/100)}' "/proc/${radio_pid}/stat" 2>/dev/null)"; [ -n "${since}" ] || forget_path
+  read_path
+}
 good_signal(){ case "${rssi}" in -[0-9]*) [ "${rssi%%.*}" -ge "${heal_rssi}" ];; *) return 0;; esac; }   # false only when the Wi-Fi is too weak to fight the modem's own fallback
+
+negotiate(){ refused=0; broken=0; stuck=0; if [ "${path}" = wifi ]; then nego=0; else nego="$(date +%s)"; fi; icon; }   # the modem was just told: its answer is awaited
+fresh(){ attempt=0; retry_at=0; broken=0; nego=0; stuck=0; refused=0; }   # other network, or Wi-Fi left: a new story starts
+
+# ---- repair: the modem can refuse every move to Wi-Fi at once until it is restarted; a restart of the modem alone is enough
+may_reset(){  # sets why when the answer is no; "ask" = a restart of the phone is worth proposing
+  local last now started; ask=0; why=""
+  [ "$(cat "${lib_dir}/worked" 2>/dev/null)" = "${operator}" ] || { why="it never worked with this operator"; return 1; }
+  ask=1; [ -e "${run_dir}/reset-pending" ] && { why="already tried without success"; return 1; }
+  if of SimManager | grep -qE '"LockedPins" as [0-9]+( "[a-z0-9]+")* "?pin"'; then   # oFono gives the PIN back by itself, but only if it has seen it
+    started="$(systemctl show -p ActiveEnterTimestampMonotonic --value ofono 2>/dev/null)"; [ "$(( ${started:-0} / 1000000 ))" -lt "${ofono_late}" ] || { why="oFono was restarted and may not know the SIM PIN"; return 1; }
+  fi
+  ask=0; last="$(cat "${run_dir}/last-reset" 2>/dev/null)"; now="$(date +%s)"
+  [ -z "${last}" ] || [ $((now-last)) -ge "${reset_gap}" ] || { why="the modem was already restarted a short time ago"; retry_at=$((last+reset_gap)); return 1; }
+  return 0
+}
+repair(){  # restarts the modem, waits for the network, announces the Wi-Fi again
+  local i m err; for m in /ril_0 /ril_1; do calling "${m}" && return 1; done
+  nego=0; broken=0; show repairing; status "restarting the modem"; date +%s > "${run_dir}/last-reset"; : > "${run_dir}/reset-pending"
+  ask=1; err="$("${reset_cmd}" 2>&1)" || { say "${err}"; give_up "the modem could not be restarted"; return 1; }
+  forget_path; state=off; sent=""; again=1
+  i=0; while [ "${i}" -lt 15 ] && [ "$(of Modem | prop Online)" = true ] && [ "$(of SimManager | prop PinRequired)" != pin ]; do sleep 1; i=$((i+1)); done   # the restart is seen first as a loss
+  i=0; while [ "${i}" -lt "${back_max}" ]; do
+    case "$(of NetworkRegistration | prop Status)" in registered|roaming) [ "$(of Modem | prop Online)" = true ] && break;; esac
+    sleep 1; i=$((i+1))
+  done
+  [ "${i}" -lt "${back_max}" ] && say "modem back" || say "the modem is not back yet"
+  radio_pid="$(radio)"   # its restart is ours: nothing to announce twice
+  sync; read_path
+}
+give_up(){  # give_up REASON: the icon says it, and once per start of the phone a restart is proposed
+  nego=0; broken=1; status "Wi-Fi calling failed: $1"; icon
+  [ "${ask}" = 1 ] && [ ! -e "${run_dir}/asked" ] && session || return 0
+  as_user dconf write /apps/sailfish-wifi-calling/answer "''"
+  as_user systemd-run --user --quiet /usr/bin/invoker --type=silica-qt5 /usr/bin/sailfish-qml wifi-calling-restart && { : > "${run_dir}/asked"; window=200; }   # the answer is looked for often for 10 min, then at the normal pace
+}
+answer(){  # the choice made in the window
+  [ -e "${run_dir}/asked" ] && [ ! -s "${run_dir}/asked" ] && session || return 0
+  local choice m; choice="$(as_user dconf read /apps/sailfish-wifi-calling/answer | tr -d "'")"
+  case "${choice}" in
+    stay) window=0; echo stay > "${run_dir}/asked";;
+    restart) for m in /ril_0 /ril_1; do calling "${m}" && return 0; done; echo restart > "${run_dir}/asked"; say "restart of the phone asked by the user"; systemctl reboot;;
+  esac
+}
+health(){  # decides what to do when the modem does not take the Wi-Fi
+  local now; now="$(date +%s)"; [ "${state}" = on ] || return 0
+  if [ "${path}" = wifi ]; then
+    fresh; rm -f "${run_dir}/reset-pending"
+    [ "$(cat "${lib_dir}/worked" 2>/dev/null)" = "${operator}" ] || { mkdir -p "${lib_dir}"; echo "${operator}" > "${lib_dir}/worked"; }
+    return 0
+  fi
+  if [ "${nego}" != 0 ]; then
+    if [ "${refused}" = 1 ]; then [ $((now-nego)) -ge "${refuse_wait}" ] || return 0; else [ $((now-nego)) -ge "${nego_max}" ] || return 0; fi
+    nego=0   # the icon changes below, once the next step is known
+  fi
+  if [ "${broken}" = 1 ]; then [ "${retry_at}" != 0 ] && [ "${now}" -ge "${retry_at}" ] || return 0; broken=0; retry_at=0; fi
+  [ "${incall}" = 0 ] && good_signal || { stuck=0; icon; return 0; }
+  if [ "${refused}" = 1 ]; then
+    if [ "${attempt}" = 0 ]; then attempt=1; say "the modem refused the Wi-Fi, announcing it again"; again=1; sync; read_path
+    elif may_reset; then repair
+    else give_up "${why}"; fi
+    return 0
+  fi
+  # no refusal, but the modem stays on the mobile network: announce again, like a restart of the service
+  [ "${path}" = mobile ] || { stuck=0; icon; return 0; }
+  [ "${stuck}" != 0 ] || stuck="${now}"
+  [ $((now-stuck)) -ge $((heal_after*tick)) ] || { icon; return 0; }
+  say "Wi-Fi calling stuck on the mobile network, announcing the Wi-Fi again"; again=1; sync; read_path
+  [ "${attempt}" = 0 ] || { nego=0; icon; }; attempt=1   # only the first new try is worth a blinking icon
+}
 
 # ---- actions
 level(){  # real level in dBm: the modem itself leaves a weak Wi-Fi
@@ -116,55 +203,58 @@ address(){ wifi_assoc 1 "${ssid_hex}" "${ap}"; wifi_ip "${ip4}" "${ip6}" "${len4
 announce(){  # full announcement
   failed=0; touch "${run_dir}/announced"; extras on; wifi_enabled 1 6; address; ims_cfg "${ims_with_wifi}"; last_rssi=""; level; sleep "${settle}"; send_country; prefer 1
   [ "${failed}" = 0 ] || { status "the radio service refused a message, new try later"; return 1; }
-  state=on; sent="$(key)"; status "Wi-Fi announced to the modem"
+  state=on; sent="$(key)"; status "Wi-Fi announced to the modem"; negotiate
 }
 moved(){  # new address, new access point, or Wi-Fi back
   failed=0; address; last_rssi=""; level; send_country
-  [ "${failed}" = 0 ] && { sent="$(key)"; state=on; say "Wi-Fi details sent again"; status "Wi-Fi announced to the modem"; }
+  [ "${failed}" = 0 ] && { sent="$(key)"; state=on; say "Wi-Fi details sent again"; status "Wi-Fi announced to the modem"; fresh; negotiate; }
 }
 lost(){  # as Android: only the network is withdrawn, so that the modem can move a call to 4G
-  [ "${state}" = on ] || return 0; failed=0; wifi_assoc 0 "" ""; wifi_ip "" "" 0 0 "" "" 0 '""'; [ "${failed}" = 0 ] && { state=lost; sent=""; }
+  [ "${state}" = on ] || return 0; failed=0; wifi_assoc 0 "" ""; wifi_ip "" "" 0 0 "" "" 0 '""'; [ "${failed}" = 0 ] && { state=lost; sent=""; fresh; }
 }
 undo(){  # everything back to oFono's own setting
   if [ -e /run/wifi-calling/announced ]; then
     read_link; failed=0; prefer 2; extras off; wifi_assoc 0 "" ""; wifi_ip "" "" 0 0 "" "" 0 '""'; wifi_enabled 0 4; ims_cfg "${ims_plain}"
     [ "${failed}" = 0 ] && rm -f /run/wifi-calling/announced
   fi
-  relay_off; state=off; sent=""; show false || :
+  relay_off; state=off; sent=""; fresh; show off || :
 }
 allowed(){  # right SIM, right country; without settings, nothing is ever sent
   [ -n "${sim_operators}" ] && [ -n "${home_mcc}" ] && [ -n "${country}" ] || { why="no settings yet: run wifi-calling setup"; return 1; }
   local sim mcc id; sim="$(of SimManager)"; id="$(printf '%s' "${sim}" | prop MobileCountryCode)$(printf '%s' "${sim}" | prop MobileNetworkCode)"
-  [ -n "${id}" ] || { why="waiting for the SIM"; return 1; }
+  [ -n "${id}" ] || { why="waiting for the SIM"; return 1; }; operator="${id}"
   case " ${sim_operators} " in *" ${id} "*) ;; *) why="this SIM operator is not in the settings"; return 1;; esac
   mcc="$(of NetworkRegistration | prop MobileCountryCode)"; [ -n "${mcc}" ] && last_mcc="${mcc}"
   if [ -n "${last_mcc}" ]; then case " ${home_mcc} " in *" ${last_mcc} "*) ;; *) why="country unknown, or not the one of the settings"; return 1;; esac; else why="country unknown, or not the one of the settings"; return 1; fi
 }
 sync(){  # compares what the modem was told with the present facts
   local i; why=""
-  if [ "$(of Modem | prop Online)" != true ]; then state=off; sent=""; again=1; forget_path; status "mobile radio off"; return; fi   # everything is sent again when it is back
+  if [ "$(of Modem | prop Online)" != true ]; then state=off; sent=""; again=1; fresh; forget_path; status "mobile radio off"; return; fi   # everything is sent again when it is back
   if ! allowed; then [ "${state}" = off ] || undo; status "off: ${why}"; return; fi
   [ "${again}" = 0 ] || { state=off; sent=""; }
   if ! facts; then lost; status "no usable Wi-Fi"; return; fi
+  [ "${state}" != lost ] || read_path   # what the modem did while there was no Wi-Fi
   if [ "${state}" = off ]; then
     i=0; while [ "${i}" -lt "${ims_wait}" ]; do [ "$(of IpMultimediaSystem | prop Registered)" = true ] && break; sleep 1; i=$((i+1)); done   # oFono sends its own setting while it registers: ours goes after
     [ "${relay}" = yes ] && { [ -e "${run_dir}/relay" ] || relay_on || say "packet filter relay not available"; }
     announce && again=0
   elif [ "$(key)" != "${sent}" ]; then moved; fi
 }
-calling(){ to 10 busctl --system call org.ofono "${modem}" org.ofono.VoiceCallManager GetCalls 2>/dev/null | grep -q '"State"'; }
+calling(){ to 10 busctl --system call org.ofono "${1:-${modem}}" org.ofono.VoiceCallManager GetCalls 2>/dev/null | grep -q '"State"'; }
+cut_event(){ if calling; then [ "${incall}" = 1 ] || count=0; incall=1; else incall=0; fi; }   # a time limit can cut an event in two: what it said is unknown, so everything is checked
 radio(){ pgrep -f '^/vendor/bin/hw/mtkfusionrild' | head -1; }
 
 # ---- event sources: a Wi-Fi monitor and a D-Bus monitor, both writing to one pipe.
 # They are started with known PIDs and stopped explicitly, so no child is ever left behind on exit or restart.
 start_events(){
   local fifo; fifo="${run_dir}/events.$$"; rm -f "${fifo}"; mkfifo "${fifo}" || { say "cannot create event pipe"; exit 1; }
-  ip monitor address dev wlan0 > "${fifo}" 2>/dev/null & ipmon_pid=$!
+  exec 4<> "${fifo}" 3< "${fifo}" 5> "${fifo}" 4>&-; rm -f "${fifo}"   # both ends opened before the monitors start: removed under a slow one, it left the service deaf
+  ip monitor address dev wlan0 >&5 2>/dev/null 3<&- 5>&- & ipmon_pid=$!
   dbus-monitor --system "type='signal',sender='net.connman',interface='net.connman.Service',member='PropertyChanged',arg0='State'" "type='signal',sender='net.connman',interface='net.connman.Service',member='PropertyChanged',arg0='Nameservers'" \
     "type='signal',sender='org.ofono',member='PropertyChanged',arg0='Online'" "type='signal',sender='org.ofono',member='PropertyChanged',arg0='MobileCountryCode'" "type='signal',sender='org.ofono',member='PropertyChanged',arg0='MobileNetworkCode'" \
     "type='signal',sender='org.ofono',interface='org.ofono.VoiceCallManager',member='CallAdded'" "type='signal',sender='org.ofono',interface='org.ofono.VoiceCallManager',member='CallRemoved'" \
-    "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.ofono'" > "${fifo}" 2>/dev/null & dbus_pid=$!
-  exec 3< "${fifo}"; rm -f "${fifo}"
+    "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.ofono'" >&5 2>/dev/null 3<&- 5>&- & dbus_pid=$!
+  exec 5>&-
 }
 stop_events(){ [ -n "${ipmon_pid}" ] && kill "${ipmon_pid}" 2>/dev/null; [ -n "${dbus_pid}" ] && kill "${dbus_pid}" 2>/dev/null; ipmon_pid=""; dbus_pid=""; }
 
@@ -174,27 +264,26 @@ stop(){ unset IFS; trap - TERM INT; stop_events; undo; status "stopped"; exit 0;
 trap stop TERM INT
 undo   # leftovers of a crash, if any
 start_events
-radio_pid="$(radio)"; sync; read_path
+radio_pid="$(radio)"; read_path; sync; read_path
 while :; do
-  wait_s="${tick}"; [ "${incall}" = 1 ] && wait_s="${call_tick}"   # someone walking away while talking: the modem must know the level at once
+  wait_s="${tick}"; { [ "${nego}" = 0 ] && [ "${window}" = 0 ]; } || wait_s="${nego_tick}"; [ "${incall}" = 1 ] && wait_s="${call_tick}"   # someone walking away while talking: the modem must know the level at once
   line=""; IFS= read -r -t "${wait_s}" line <&3; rc=$?
   if [ "${rc}" = 0 ]; then
     todo=0
     while :; do   # one check for a burst of events
       case "${line}" in *member=CallAdded*) incall=1; count=0;; *member=CallRemoved*) calling || incall=0;; *'"Online"'*|*'"org.ofono"'*) again=1; todo=1;; *inet*|*'"State"'*|*'"Nameservers"'*|*'"Mobile'*) todo=1;; esac
-      IFS= read -r -t "${settle}" line <&3 || break
+      line=""; IFS= read -r -t "${settle}" line <&3 || { [ -z "${line}" ] || { todo=1; cut_event; }; break; }
     done
-    [ "${todo}" = 0 ] || { sync; read_path; }
+    [ "${todo}" = 0 ] || { sync; read_path; health; }
+  elif [ -n "${line}" ]; then cut_event; sync; read_path; health
   elif kill -0 "${dbus_pid}" 2>/dev/null; then   # busybox read gives rc 1 for timeout AND for eof: a live monitor means it was only a timeout
     if [ "${incall}" = 1 ]; then count=$((count+1)); [ "${count}" -ge 30 ] && { count=0; calling || incall=0; }; fi   # in case the end of the call was missed
-    if [ -z "${radio_pid}" ] || [ ! -d "/proc/${radio_pid}" ]; then new="$(radio)"; [ -n "${new}" ] && { radio_pid="${new}"; again=1; forget_path; say "new radio service"; }; fi
+    if [ -z "${radio_pid}" ] || [ ! -d "/proc/${radio_pid}" ]; then new="$(radio)"; [ -n "${new}" ] && { radio_pid="${new}"; again=1; new_radio; say "new radio service"; }; fi
     idle=$((idle+1)); [ "${state}" = on ] && idle=0
     if { [ "${again}" = 1 ] && [ "${reason}" != "mobile radio off" ]; } || [ "${failed}" = 1 ] || [ "${idle}" -ge 20 ]; then idle=0; sync   # events do the work; every 5 min is only a safety net
     elif [ "${state}" = on ]; then old="${ap}"; read_link; if [ "${ap}" != "${old}" ]; then sync; else level; fi; fi
-    { [ "${state}" = on ] || [ "${shown}" != false ]; } && read_path
-    # self-heal: announced, Wi-Fi present and good, but the modem stays on the mobile network -> announce again, like a restart
-    if [ "${state}" = on ] && [ "${path}" = mobile ] && [ "${incall}" = 0 ] && good_signal; then
-      stuck=$((stuck+1)); [ "${stuck}" -lt "${heal_after}" ] || { stuck=0; say "Wi-Fi calling stuck on the mobile network, announcing the Wi-Fi again"; again=1; sync; read_path; }
-    else stuck=0; fi
+    { [ "${state}" = on ] || [ "${shown}" != off ]; } && read_path
+    [ "${window}" = 0 ] || window=$((window-1)); answer
+    if [ -e "${run_dir}/repair" ]; then rm -f "${run_dir}/repair"; ask=0; [ "${state}" = on ] && repair; else health; fi
   else say "event source lost"; stop_events; undo; exit 1; fi
 done

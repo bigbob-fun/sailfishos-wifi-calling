@@ -1,3 +1,9 @@
 #!/bin/bash
 [ -e /t/nosession ] && exit 1
-echo "${@: -1}" >> /t/icon
+case "$*" in
+*"dconf write"*/state*) echo "${@: -1}" | tr -d "'" >> /t/icon;;
+*"dconf write"*/active*) echo "${@: -1}" > /t/active_key;;
+*"dconf write"*/answer*) echo "${@: -1}" > /t/answer;;
+*"dconf read"*/answer*) cat /t/answer 2>/dev/null;;
+*wifi-calling-restart*) echo asked >> /t/windows;;
+esac
